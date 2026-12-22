@@ -31,7 +31,7 @@ jobs:
           npm ci
           npm run build
       - name: Dipendenze
-        run: pip install -r webapp/backend/requirements.txt -r desktop/requirements.txt
+        run: pip install -r webapp/backend/requirements.txt -r desktop/requirements.txt ezdxf==1.4.5   # ezdxf: solo i test
       - name: Test del disegno su Windows
         shell: bash
         run: |
