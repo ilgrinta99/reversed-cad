@@ -21,12 +21,17 @@ qui e solo qui.
    FreeCAD con rc=0: il job risulterebbe riuscito senza aver prodotto nulla.
    (`sys.exit(n)` invece propaga correttamente.) Per questo ogni script deve
    stampare `TEISER_OK` come ultima riga, e il runner pretende di vederla.
+6. IL LAUNCHER STAMPA L'AMBIENTE. Su macOS FreeCAD scrive su stdout ogni variabile
+   che riceve, segreti compresi, e il log di un job finisce nel database e nella
+   pagina. Gli si passano quindi solo le variabili di `ENV_AMMESSE`, e quel che
+   stampa di suo (`_del_launcher`) non arriva al log.
 """
 
 from __future__ import annotations
 
 import json
 import os
+import re
 import shutil
 import signal
 import subprocess
@@ -56,6 +61,31 @@ ARGS_ENV = "TEISER_ARGS"
 
 #: Radice del repo, da cui gli script rimettono `core.*` su sys.path. Vedi trappola 4.
 ROOT_ENV = "TEISER_REPO_ROOT"
+
+
+#: Le sole variabili che FreeCAD riceve. È un elenco di permessi e non di divieti:
+#: di una variabile sconosciuta non si sa se è un segreto, e il launcher le stampa
+#: tutte (trappola 6).
+ENV_AMMESSE = frozenset({
+    "HOME", "PATH", "USER", "LOGNAME", "SHELL", "TMPDIR", "TMP", "TEMP", "LANG",
+    "DISPLAY", "CONDA_PREFIX", "LD_LIBRARY_PATH", "SYSTEMROOT",
+})
+ENV_PREFISSI = ("LC_", "TEISER_", "TAISER_", "FREECAD_", "QT_", "XDG_")
+
+
+def _ambiente() -> dict[str, str]:
+    return {k: v for k, v in os.environ.items()
+            if k in ENV_AMMESSE or k.startswith(ENV_PREFISSI)}
+
+
+_INTESTAZIONI = ("Running: ", "[FreeCAD Console mode", ">>>",
+                 'Error: Failed to open library "/Library/Frameworks/3Dconnexion')
+_VARIABILE = re.compile(r"[A-Z_][A-Za-z0-9_]*=")
+
+
+def _del_launcher(riga: str) -> bool:
+    """Righe che stampa FreeCAD all'avvio, non lo script: rumore, non log."""
+    return riga.startswith(_INTESTAZIONI) or bool(_VARIABILE.match(riga))
 
 
 class FreeCADNotFound(RuntimeError):
@@ -136,7 +166,7 @@ def run_script(
     binary = find_freecad(binary)
     cmd = [binary, "-c", str(script)]  # nessun argomento posizionale: vedi trappola 3
 
-    full_env = {**os.environ, **(env or {}), ARGS_ENV: json.dumps(list(args))}
+    full_env = {**_ambiente(), **(env or {}), ARGS_ENV: json.dumps(list(args))}
     # FreeCAD azzera PYTHONPATH (trappola 4): la radice del repo viaggia su una
     # variabile propria, e lo script se la rimette su sys.path da sé.
     full_env[ROOT_ENV] = str(Path(__file__).resolve().parents[2])
@@ -180,6 +210,8 @@ def run_script(
         assert proc.stdout is not None
         for raw in proc.stdout:
             line = raw.rstrip("\n")
+            if _del_launcher(line):
+                continue
             lines.append(line)
             if on_line is not None:
                 on_line(line)

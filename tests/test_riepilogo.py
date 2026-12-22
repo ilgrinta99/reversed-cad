@@ -148,3 +148,15 @@ def test_la_domanda_in_chiaro_arriva_fino_al_client():
                  plain="Le tengo così o le faccio rotonde?",
                  options=(Option(id="a", label="A"),))
     assert d.to_dict()["plain"] == "Le tengo così o le faccio rotonde?"
+
+
+def test_la_domanda_in_chiaro_sopravvive_al_database():
+    """Riaperto dal database, un run aveva perso la formulazione in chiaro."""
+    from core.provenance import DecisionSet
+    from core.provenance.decisions import Decision, DecisionKind, Option
+    from webapp.backend.app.storage.runs import _decisions_from_json, _decisions_to_json
+
+    ds = DecisionSet()
+    ds.add(Decision(id="x", kind=DecisionKind.AMBIGUITY, title="t", question="q?",
+                    plain="Le tengo così?", options=(Option(id="a", label="A"),)))
+    assert _decisions_from_json(_decisions_to_json(ds)).get("x").plain == "Le tengo così?"

@@ -143,6 +143,7 @@ def _decisions_from_json(data: dict[str, Any]) -> DecisionSet:
             kind=DecisionKind(d["kind"]),
             title=d["title"],
             question=d["question"],
+            plain=d.get("plain", ""),
             evidence=d.get("evidence", ""),
             reference=d.get("reference", ""),
             options=tuple(

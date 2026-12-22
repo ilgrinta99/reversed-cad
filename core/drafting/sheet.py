@@ -267,7 +267,7 @@ def scrivi_svg(fogli, path):
     f = fogli[0]
     o = ['<svg xmlns="http://www.w3.org/2000/svg" width="%gmm" height="%gmm" '
          'viewBox="0 0 %g %g">' % (f.w, f.h, f.w, f.h),
-         '<rect width="100%%" height="100%%" fill="white"/>']
+         '<rect width="100%" height="100%" fill="white"/>']
     Y = lambda y: f.h - y
     for pr in f.p:
         st = STILI[pr[-1] if pr[0] != 'text' else pr[7]]

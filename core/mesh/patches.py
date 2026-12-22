@@ -241,6 +241,11 @@ def fit_cylinder(points: np.ndarray, normals: np.ndarray
     values, vectors = np.linalg.eigh(cov)
     axis = vectors[:, 0]
     axis = axis / np.linalg.norm(axis)
+    # Un autovettore non ha verso: quale dei due esca dipende dalla libreria
+    # numerica. Si fissa positivo sulla componente maggiore, o la stessa mesh
+    # darebbe direzioni opposte su due macchine.
+    if axis[int(np.argmax(np.abs(axis)))] < 0:
+        axis = -axis
     # Base del piano perpendicolare all'asse.
     seed = np.array([1.0, 0.0, 0.0]) if abs(axis[0]) < 0.9 else np.array([0.0, 1.0, 0.0])
     u = np.cross(axis, seed)
