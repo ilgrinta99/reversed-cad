@@ -35,24 +35,37 @@ MESH_STL = "pezzo.stl"
 VOCI = ("titolo", "materiale", "tolleranza", "autore")
 
 
-def cartiglio(run_dir: Path, mesh_name: str) -> dict[str, str]:
-    """Le voci salvate, con il nome del file come titolo finché non ce n'è uno."""
+def cartiglio(run_dir: Path, mesh_name: str) -> dict:
+    """Le voci salvate, con il nome del file come titolo finché non ce n'è uno.
+
+    `pezzi` sono i nomi dei pezzi, nell'ordine della distinta; vuoto = «Pezzo 1», 2…
+    """
     try:
         salvate = json.loads((run_dir / CARTIGLIO_FILE).read_text())
     except (OSError, ValueError):
         salvate = {}
+    salvate = salvate if isinstance(salvate, dict) else {}
     voci = {k: str(salvate.get(k, "")).strip() for k in VOCI}
     voci["titolo"] = voci["titolo"] or Path(mesh_name).stem
-    return voci
+    return {**voci, "pezzi": _nomi(salvate.get("pezzi"))}
 
 
-def salva_cartiglio(run_dir: Path, voci: dict[str, str]) -> None:
+def _nomi(nomi) -> list[str]:
+    """Nomi su una riga; i vuoti in coda non si salvano."""
+    puliti = [" ".join(str(n or "").split()) for n in nomi] if isinstance(nomi, list) else []
+    while puliti and not puliti[-1]:
+        puliti.pop()
+    return puliti
+
+
+def salva_cartiglio(run_dir: Path, voci: dict) -> None:
     run_dir.mkdir(parents=True, exist_ok=True)
     (run_dir / CARTIGLIO_FILE).write_text(json.dumps(
-        {k: str(voci.get(k, "")).strip() for k in VOCI}, ensure_ascii=False, indent=2))
+        {**{k: str(voci.get(k, "")).strip() for k in VOCI}, "pezzi": _nomi(voci.get("pezzi"))},
+        ensure_ascii=False, indent=2))
 
 
-def disegna(mesh_path: Path, run_dir: Path, voci: dict[str, str],
+def disegna(mesh_path: Path, run_dir: Path, voci: dict,
             log: Callable[[str], None] = lambda m: None) -> tuple[dict[str, Path], dict]:
     """Scrive i file della tavola. Restituisce i percorsi e l'esito del controllo."""
     # La chiave porta data e peso del file: cambiare il cartiglio non rimisura nulla.
@@ -81,7 +94,8 @@ def disegna(mesh_path: Path, run_dir: Path, voci: dict[str, str],
             dopo["motivi"] = list(dict.fromkeys([*esito["motivi"], *dopo["motivi"]]))
             esito = {**dopo, "pronto": False}
 
-    esito["pezzi"] = [_scheda(i, len(coppie), p, g) for i, (p, g) in enumerate(coppie, 1)]
+    esito["pezzi"] = [_scheda(nome, tavola, k, p, g)
+                      for k, (nome, (p, g)) in enumerate(zip(tavola.nomi, coppie))]
     for vecchio in run_dir.glob("drawing_p*.svg"):
         vecchio.unlink()
     file = {"pdf": run_dir / "drawing.pdf", "dxf": run_dir / "drawing.dxf",
@@ -133,8 +147,9 @@ def _misurate(mesh_path: Path, _data: int, _peso: int, log: _Muto):
     return coppie
 
 
-def _scheda(i: int, quanti: int, p, g) -> dict:
-    return {"nome": "Pezzo unico" if quanti == 1 else f"Pezzo {i}", "quantita": p.quantita,
+def _scheda(nome: str, tavola, k: int, p, g) -> dict:
+    return {"nome": nome, "quantita": p.quantita,
+            "foglio": min(v.foglio for v in tavola.viste if v.pezzo == k) + 1,
             "ingombro": [round(float(v), 2) for v in p.topo.alto - p.topo.basso],
             "volume_cm3": round(abs(float(p.topo.volume)) / 1000.0, 2) if p.topo.chiusa else None,
             "elementi": len(g.misure.elementi)}

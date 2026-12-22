@@ -5,7 +5,7 @@ from __future__ import annotations
 import json
 import shutil
 from pathlib import Path
-from typing import Any
+from typing import Annotated, Any
 
 from fastapi import APIRouter, File, Form, HTTPException, UploadFile
 from fastapi.responses import FileResponse, StreamingResponse
@@ -269,10 +269,12 @@ class CartiglioBody(BaseModel):
     materiale: str = Field(default="", max_length=60)
     tolleranza: str = Field(default="", max_length=60)
     autore: str = Field(default="", max_length=60)
+    #: I nomi dei pezzi, nell'ordine della distinta. Vuoto: resta il numero.
+    pezzi: list[Annotated[str, Field(max_length=60)]] = Field(default_factory=list, max_length=500)
 
 
 @router.get("/runs/{run_id}/cartiglio")
-def cartiglio(run_id: str) -> dict[str, str]:
+def cartiglio(run_id: str) -> dict[str, Any]:
     from parts.auto import drawing
 
     run = _run(run_id)
@@ -280,7 +282,7 @@ def cartiglio(run_id: str) -> dict[str, str]:
 
 
 @router.put("/runs/{run_id}/cartiglio")
-def scrivi_cartiglio(run_id: str, body: CartiglioBody) -> dict[str, str]:
+def scrivi_cartiglio(run_id: str, body: CartiglioBody) -> dict[str, Any]:
     """Le voci del cartiglio. Sul foglio arrivano al prossimo disegno."""
     from parts.auto import drawing
 

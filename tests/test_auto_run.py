@@ -11,6 +11,7 @@ from __future__ import annotations
 import time
 from pathlib import Path
 
+import numpy as np
 import pytest
 
 from tests.conftest import needs_freecad
@@ -145,6 +146,24 @@ def test_il_cartiglio_si_compila_e_finisce_sul_foglio(client, box_obj):
     svg = client.get(f"/api/runs/{run['id']}/artifacts/drawing_p1.svg").text
     for voce in ("Staffa &lt;A", "PLA", "±0,2", "Officina"):
         assert voce in svg
+
+
+def test_i_nomi_dei_pezzi_arrivano_sul_foglio_e_nel_riepilogo(client, tmp_path):
+    from tests.solidi import cubo, scrivi_obj
+    from core.mesh.mesh import Mesh
+    A, B = (c.to_mesh64() for c in (cubo(0, 0, 0, 40, 30, 10), cubo(60, 0, 0, 80, 20, 5)))
+    V = np.vstack([A.vert_properties[:, :3], B.vert_properties[:, :3]])
+    F = np.vstack([A.tri_verts, B.tri_verts + len(A.vert_properties)])
+    run = create(client, scrivi_obj(Mesh(V, F), tmp_path / "due.obj"))
+    url = f"/api/runs/{run['id']}"
+    assert client.get(f"{url}/cartiglio").json()["pezzi"] == []
+    r = client.put(f"{url}/cartiglio", json={"titolo": "Due", "pezzi": ["", "  Coper\nchio "]})
+    assert r.status_code == 200 and r.json()["pezzi"] == ["", "Coper chio"]
+    disegna(client, run)
+    assert [(p["nome"], p["foglio"]) for p in client.get(f"{url}/summary").json()["pezzi"]] == [
+        ("Pezzo 1", 2), ("Coper chio", 3)]
+    assert "Coper chio" in client.get(f"{url}/artifacts/drawing_p3.svg").text
+    assert client.put(f"{url}/cartiglio", json={"pezzi": ["x" * 61]}).status_code == 422
 
 
 def test_il_pdf_si_scarica_con_il_nome_del_disegno(client, box_obj):

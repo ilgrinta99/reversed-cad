@@ -9,13 +9,18 @@ const CAMPI = [
   ['autore', 'Disegnato da', ''],
 ]
 
-export default function Cartiglio({ voci, lavora, onSalva }) {
+const mm = (v) => String(v).replace('.', ',')
+
+// `pezzi`: quelli della distinta, nello stesso ordine. Con uno solo basta il titolo.
+export default function Cartiglio({ voci, pezzi = [], lavora, onSalva }) {
   const [bozza, setBozza] = useState(voci)
   useEffect(() => setBozza(voci), [voci])
+  const nomi = pezzi.map((_, i) => bozza.pezzi?.[i] ?? '')
   const cambiato = CAMPI.some(([k]) => (bozza[k] ?? '') !== (voci[k] ?? ''))
+    || nomi.some((n, i) => n !== (voci.pezzi?.[i] ?? ''))
 
   return (
-    <form className="cartiglio" onSubmit={(e) => { e.preventDefault(); onSalva(bozza) }}>
+    <form className="cartiglio" onSubmit={(e) => { e.preventDefault(); onSalva({ ...bozza, pezzi: nomi }) }}>
       <h2>Dati sul foglio</h2>
       {!(voci.materiale && voci.tolleranza) && (
         <p className="hint">
@@ -29,6 +34,20 @@ export default function Cartiglio({ voci, lavora, onSalva }) {
                  onChange={(e) => setBozza({ ...bozza, [k]: e.target.value })} />
         </label>
       ))}
+      {pezzi.length > 1 && (
+        <fieldset>
+          <legend>Nomi dei pezzi</legend>
+          {pezzi.map((p, i) => (
+            <label key={i}>
+              Pezzo {i + 1}, {p.ingombro.map(mm).join(' × ')} mm
+              <input value={nomi[i]} placeholder={i ? 'es. Coperchio' : 'es. Scatola'} maxLength={60}
+                     onChange={(e) => setBozza({
+                       ...bozza, pezzi: nomi.map((n, j) => (j === i ? e.target.value : n)),
+                     })} />
+            </label>
+          ))}
+        </fieldset>
+      )}
       <button type="submit" disabled={!cambiato || lavora}>
         {lavora ? 'Aggiorno…' : 'Aggiorna il disegno'}
       </button>

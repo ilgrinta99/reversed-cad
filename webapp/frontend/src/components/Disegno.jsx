@@ -97,7 +97,9 @@ export default function Disegno({ run, stepPossibile }) {
         <Verdetto summary={summary} />
         <Scarica runId={run.id} nome={cartiglio?.titolo} artifacts={artifacts}
                  versione={versione} step={step} fermo={lavora} />
-        {cartiglio && <Cartiglio voci={cartiglio} lavora={lavora} onSalva={aggiorna} />}
+        {cartiglio && (
+          <Cartiglio voci={cartiglio} pezzi={summary.pezzi} lavora={lavora} onSalva={aggiorna} />
+        )}
         {errore && <p className="error" role="alert">Il disegno non è stato aggiornato: {errore}</p>}
       </aside>
     </div>
