@@ -413,6 +413,14 @@ domande. Adesso viste, sezioni e quote nascono dalla mesh caricata.
 - **Il controllo decide il verdetto.** Ogni linea, quota ed elemento viene
   rimisurato sulla mesh; testi sovrapposti, quote mancanti o mesh aperte tolgono il
   «Disegno pronto» e il motivo sta scritto sul foglio e nella pagina.
+- **Le sezioni passano dalle tasche** (2026-12-22, dopo la prima prova del
+  committente: il coperchio era povero). Il piano si sceglie sull'asse delle sedi, la
+  profondità è scritta in sezione («T1 prof. 1,5») e il controllo la rimisura. Tasche
+  uguali si tagliano una volta; al massimo 4 sezioni in più, il resto è in tabella e
+  una nota lo dice.
+- **Ogni pezzo ha la sua vista 3D** e la scala più grande a cui viste, tabelle e 3D
+  stanno sullo stesso foglio. La distinta ha la colonna «Foglio».
+- **I pezzi si possono nominare** dal portale (`cartiglio.json`, voce `pezzi`).
 - **Verificato** (2026-12-22): i tre modelli di prova e `input/model.obj` — 4 fogli,
   pronti, scarto massimo 0,009 mm, circa 14 s; 28 forme base tutte pronte. STEP dalla
   mesh: 6 solidi validi, errore di volume sotto 1e-7.

@@ -221,7 +221,8 @@ non c'è niente da approvare.
 
 Una forma riceve un nome solo se **tutti** i vertici ci stanno sopra; se no resta
 segnalata sul foglio e il disegno non è «pronto». I dati del cartiglio si leggono e si
-scrivono con `GET`/`PUT /runs/{id}/cartiglio`; il job `step` scrive `pezzo.step`.
+scrivono con `GET`/`PUT /runs/{id}/cartiglio`, compresi i nomi dei pezzi (`pezzi`, in
+ordine di distinta; vuoto = «Pezzo 1», «Pezzo 2»…); il job `step` scrive `pezzo.step`.
 
 ### 3.4 Due letture della stessa pagina
 
