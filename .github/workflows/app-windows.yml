@@ -50,8 +50,8 @@ jobs:
       - name: Installa e fa un disegno
         shell: pwsh
         run: |
-          Start-Process "output\app\Disegno-quotato-windows.exe" -ArgumentList "/VERYSILENT","/SUPPRESSMSGBOXES" -Wait
-          $exe = "$env:LOCALAPPDATA\Programs\Disegno quotato\Disegno quotato.exe"
+          Start-Process "output\app\Reverse-Cad-windows.exe" -ArgumentList "/VERYSILENT","/SUPPRESSMSGBOXES" -Wait
+          $exe = "$env:LOCALAPPDATA\Programs\Reverse Cad\Reverse Cad.exe"
           $env:DISEGNO_DATI = "$env:RUNNER_TEMP\dati"
           $p = Start-Process $exe -ArgumentList "--prova","input\model.obj","$env:RUNNER_TEMP\prova.pdf" -Wait -PassThru
           Get-Content "$env:DISEGNO_DATI\*.txt","$env:DISEGNO_DATI\prova.json" -ErrorAction SilentlyContinue
@@ -60,16 +60,16 @@ jobs:
         shell: pwsh
         run: |
           $env:DISEGNO_DATI = "$env:RUNNER_TEMP\finestra"
-          $p = Start-Process "$env:LOCALAPPDATA\Programs\Disegno quotato\Disegno quotato.exe" -PassThru
+          $p = Start-Process "$env:LOCALAPPDATA\Programs\Reverse Cad\Reverse Cad.exe" -PassThru
           Start-Sleep 25
           Get-Content "$env:DISEGNO_DATI\registro.txt" -ErrorAction SilentlyContinue
           $p.Refresh()
           if ($p.HasExited) { throw "la finestra si è chiusa da sola: $($p.ExitCode)" }
           "Titolo della finestra: $($p.MainWindowTitle)"
-          if ($p.MainWindowTitle -ne "Disegno quotato") { throw "la finestra non si è aperta" }
+          if ($p.MainWindowTitle -ne "Reverse Cad") { throw "la finestra non si è aperta" }
           Stop-Process $p
       - uses: actions/upload-artifact@v4
         with:
-          name: Disegno-quotato-windows
-          path: output/app/Disegno-quotato-windows.exe
+          name: Reverse-Cad-windows
+          path: output/app/Reverse-Cad-windows.exe
           if-no-files-found: error

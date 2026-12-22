@@ -6,11 +6,11 @@
 # PYTHON deve essere una versione portabile (python.org, o `uv python install 3.13`):
 # con quello di Homebrew l'app parte solo sulla versione di macOS di chi la costruisce.
 # La firma usa il certificato «Developer ID Application» del portachiavi. Il visto di
-# Apple (notarizzazione) parte se esiste il profilo «disegno-quotato», che si crea con
-#   xcrun notarytool store-credentials disegno-quotato
+# Apple (notarizzazione) parte se esiste il profilo «reverse-cad», che si crea con
+#   xcrun notarytool store-credentials reverse-cad
 set -euo pipefail
 cd "$(dirname "$0")/.."
-NOME="Disegno quotato"; PROFILO="${PROFILO:-disegno-quotato}"
+NOME="Reverse Cad"; PROFILO="${PROFILO:-reverse-cad}"
 LAVORO="${LAVORO:-$(mktemp -d)}"; FUORI="${FUORI:-output/app}"
 mkdir -p "$LAVORO" "$FUORI"
 
@@ -34,7 +34,7 @@ DISEGNO_DATI="$LAVORO/dati" "$APP/Contents/MacOS/$NOME" --prova input/model.obj
 
 rm -rf "$LAVORO/dmg"; mkdir "$LAVORO/dmg"
 cp -R "$APP" "$LAVORO/dmg/"; ln -s /Applications "$LAVORO/dmg/Applications"
-DMG="$FUORI/Disegno-quotato-mac.dmg"
+DMG="$FUORI/Reverse-Cad-mac.dmg"
 hdiutil create -quiet -volname "$NOME" -srcfolder "$LAVORO/dmg" -ov -format UDZO "$DMG"
 [ -z "$FIRMA_MAC" ] || codesign --sign "$FIRMA_MAC" --timestamp "$DMG"
 

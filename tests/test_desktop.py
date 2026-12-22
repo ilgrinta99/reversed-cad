@@ -12,8 +12,8 @@ RADICE = Path(__file__).resolve().parents[1]
 
 
 def test_i_disegni_stanno_nella_cartella_dell_utente():
-    assert cartella_dati("darwin", {"HOME": "/u"}) == Path("/u/Library/Application Support/Disegno quotato")
-    assert cartella_dati("win32", {"HOME": "/u", "LOCALAPPDATA": "/l"}) == Path("/l/Disegno quotato")
+    assert cartella_dati("darwin", {"HOME": "/u"}) == Path("/u/Library/Application Support/Reverse Cad")
+    assert cartella_dati("win32", {"HOME": "/u", "LOCALAPPDATA": "/l"}) == Path("/l/Reverse Cad")
     assert cartella_dati("darwin", {"HOME": "/u", "DISEGNO_DATI": "/x"}) == Path("/x")
 
 

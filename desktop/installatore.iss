@@ -1,18 +1,18 @@
 ; Installatore per Windows (Inno Setup). Si installa per l'utente, senza amministratore.
 [Setup]
-AppId={{6E0B6B0E-6C1B-4B0B-9B7E-6D1C5B0C7A51}
-AppName=Disegno quotato
+AppId={{D130ACB3-FF0D-4E06-A223-01FE07010F6D}
+AppName=Reverse Cad
 AppVersion=1.0.0
-DefaultDirName={localappdata}\Programs\Disegno quotato
-DefaultGroupName=Disegno quotato
+DefaultDirName={localappdata}\Programs\Reverse Cad
+DefaultGroupName=Reverse Cad
 DisableProgramGroupPage=yes
 PrivilegesRequired=lowest
 ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
 OutputDir=..\output\app
-OutputBaseFilename=Disegno-quotato-windows
+OutputBaseFilename=Reverse-Cad-windows
 SetupIconFile=icona.ico
-UninstallDisplayIcon={app}\Disegno quotato.exe
+UninstallDisplayIcon={app}\Reverse Cad.exe
 Compression=lzma2
 SolidCompression=yes
 WizardStyle=modern
@@ -27,11 +27,11 @@ Name: "desktop"; Description: "{cm:CreateDesktopIcon}"
 Type: filesandordirs; Name: "{app}\_internal"
 
 [Files]
-Source: "..\dist\Disegno quotato\*"; DestDir: "{app}"; Flags: recursesubdirs ignoreversion
+Source: "..\dist\Reverse Cad\*"; DestDir: "{app}"; Flags: recursesubdirs ignoreversion
 
 [Icons]
-Name: "{group}\Disegno quotato"; Filename: "{app}\Disegno quotato.exe"
-Name: "{autodesktop}\Disegno quotato"; Filename: "{app}\Disegno quotato.exe"; Tasks: desktop
+Name: "{group}\Reverse Cad"; Filename: "{app}\Reverse Cad.exe"
+Name: "{autodesktop}\Reverse Cad"; Filename: "{app}\Reverse Cad.exe"; Tasks: desktop
 
 [Run]
-Filename: "{app}\Disegno quotato.exe"; Description: "{cm:LaunchProgram,Disegno quotato}"; Flags: nowait postinstall skipifsilent
+Filename: "{app}\Reverse Cad.exe"; Description: "{cm:LaunchProgram,Reverse Cad}"; Flags: nowait postinstall skipifsilent

@@ -19,7 +19,7 @@ import urllib.request
 import uuid
 from pathlib import Path
 
-NOME = "Disegno quotato"
+NOME = "Reverse Cad"
 
 
 def cartella_dati(piattaforma: str = sys.platform, env=os.environ) -> Path:

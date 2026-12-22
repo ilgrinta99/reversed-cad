@@ -5,7 +5,7 @@ from pathlib import Path
 from PyInstaller.utils.hooks import collect_submodules
 
 RADICE = Path(SPECPATH).parent
-NOME = "Disegno quotato"
+NOME = "Reverse Cad"
 VERSIONE = "1.0.0"
 MAC = sys.platform == "darwin"
 #: «Developer ID Application: …»; vuota, l'app non è firmata.
@@ -31,7 +31,7 @@ exe = EXE(
 insieme = COLLECT(exe, a.binaries, a.datas, name=NOME)
 if MAC:
     BUNDLE(insieme, name=f"{NOME}.app", icon=str(RADICE / "desktop/icona.icns"),
-           bundle_identifier="it.disegnoquotato.app", version=VERSIONE,
+           bundle_identifier="it.reversecad.app", version=VERSIONE,
            info_plist={"CFBundleDisplayName": NOME, "CFBundleDevelopmentRegion": "it",
                        "NSHighResolutionCapable": True, "NSRequiresAquaSystemAppearance": False,
                        "NSAppTransportSecurity": {"NSAllowsLocalNetworking": True}})
