@@ -1,0 +1,5 @@
+# Quel che serve a costruire l'app. Il resto sta in webapp/backend/requirements.txt.
+numpy==2.5.5
+pyinstaller==6.22.3
+pywebview==6.2.1
+Pillow

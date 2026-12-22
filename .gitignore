@@ -11,3 +11,7 @@ dist/
 *.db
 *.db-wal
 *.db-shm
+
+# app da installare
+output/app/
+build/

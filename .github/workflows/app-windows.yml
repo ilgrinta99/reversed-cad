@@ -1,0 +1,69 @@
+# L'installatore per Windows: costruito, installato e provato su un Windows vero.
+# Il file si scarica dalla pagina dell'esecuzione, in fondo, sotto «Artifacts».
+name: App per Windows
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [app-desktop]
+    tags: ["app-*"]
+
+permissions:
+  contents: read
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 30
+    env:
+      PYTHONUTF8: "1"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - name: Pagina
+        working-directory: webapp/frontend
+        run: |
+          npm ci
+          npm run build
+      - name: Dipendenze
+        run: pip install -r webapp/backend/requirements.txt -r desktop/requirements.txt
+      - name: Test del disegno su Windows
+        run: python -m pytest tests/test_desktop.py tests/test_quotatura.py tests/test_fondi.py tests/test_auto_run.py -q
+      - name: App
+        run: pyinstaller desktop/app.spec --noconfirm --log-level WARN
+      - name: Installatore
+        shell: pwsh
+        run: |
+          choco install innosetup -y --no-progress | Select-Object -Last 3
+          & "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe" /Q desktop\installatore.iss
+      - name: Installa e fa un disegno
+        shell: pwsh
+        run: |
+          Start-Process "output\app\Disegno-quotato-windows.exe" -ArgumentList "/VERYSILENT","/SUPPRESSMSGBOXES" -Wait
+          $exe = "$env:LOCALAPPDATA\Programs\Disegno quotato\Disegno quotato.exe"
+          $env:DISEGNO_DATI = "$env:RUNNER_TEMP\dati"
+          $p = Start-Process $exe -ArgumentList "--prova","input\model.obj","$env:RUNNER_TEMP\prova.pdf" -Wait -PassThru
+          Get-Content "$env:DISEGNO_DATI\*.txt","$env:DISEGNO_DATI\prova.json" -ErrorAction SilentlyContinue
+          if ($p.ExitCode -ne 0) { throw "la prova è fallita: $($p.ExitCode)" }
+      - name: Apre la finestra
+        shell: pwsh
+        run: |
+          $env:DISEGNO_DATI = "$env:RUNNER_TEMP\finestra"
+          $p = Start-Process "$env:LOCALAPPDATA\Programs\Disegno quotato\Disegno quotato.exe" -PassThru
+          Start-Sleep 25
+          Get-Content "$env:DISEGNO_DATI\registro.txt" -ErrorAction SilentlyContinue
+          $p.Refresh()
+          if ($p.HasExited) { throw "la finestra si è chiusa da sola: $($p.ExitCode)" }
+          "Titolo della finestra: $($p.MainWindowTitle)"
+          if ($p.MainWindowTitle -ne "Disegno quotato") { throw "la finestra non si è aperta" }
+          Stop-Process $p
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Disegno-quotato-windows
+          path: output/app/Disegno-quotato-windows.exe
+          if-no-files-found: error
