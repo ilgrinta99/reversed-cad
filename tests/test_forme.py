@@ -83,3 +83,22 @@ def test_la_tavola_porta_le_forme_e_il_controllo_le_rimisura():
     assert controlla(coppie, tavola)["motivi"] == []
     g.forme[0].d1 += 0.05
     assert not controlla(coppie, tavola)["pronto"]
+
+
+def test_un_arco_tagliato_sulle_corde_tiene_il_suo_raggio():
+    """Dove il manico entra nella parete l'arco finisce a metà di una corda."""
+    from core.mesh.curve2d import arco_di_ellisse
+    th = np.radians(np.arange(-90, 91, 7.5))
+    P = 6 * np.c_[np.cos(th), np.sin(th)]
+    P[0], P[-1] = (P[0] + P[1]) / 2, (P[-1] + P[-2]) / 2
+    a, b = arco_di_ellisse(P)
+    assert a == pytest.approx(6, abs=1e-6) and b == pytest.approx(6, abs=1e-6)
+
+
+def test_due_archi_concentrici_hanno_tutti_e_due_il_raggio():
+    """Mezzo anello: stesso centro, stessa corda, due raggi diversi."""
+    C = md.CrossSection
+    anello = (C.circle(10, 48) - C.circle(6, 48)) ^ C.square((20, 40)).translate((0, -20))
+    _, g = progetto(M.extrude(anello, 5))
+    testi = {c.testo for v in g.viste for c in v.curve}
+    assert {"R10", "R6"} <= testi

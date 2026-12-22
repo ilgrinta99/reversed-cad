@@ -288,6 +288,11 @@ def raccordo(P: np.ndarray) -> tuple[float, float] | None:
 
 def arco_di_ellisse(P: np.ndarray) -> tuple[float, float] | None:
     """I semiassi dell'ellisse ad assi dritti su cui stanno tutti i punti di un arco."""
+    # Se i vertici interni sono un cerchio, i due estremi non votano: dove un altro
+    # solido taglia l'arco cadono a metà di una corda, e accorcerebbero il raggio.
+    c = fit_cerchio(P[1:-1]) if len(P) >= PUNTI_ARCO + 3 else None
+    if c and c[3] < 1e-3 and np.abs(np.hypot(P[:, 0] - c[0], P[:, 1] - c[1]) - c[2]).max() < SCARTO_RACCORDO:
+        return c[2], c[2]
     if len(P) < 8:
         return None
     o = P.mean(axis=0)
