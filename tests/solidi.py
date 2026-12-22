@@ -99,3 +99,21 @@ def scrivi_obj(m: Mesh, path: Path) -> Path:
     path.write_text("o pezzo\n" + "".join("v %.6f %.6f %.6f\n" % tuple(v) for v in m.vertices)
                     + "".join("f %d %d %d\n" % tuple(int(i) + 1 for i in f) for f in m.faces))
     return path
+
+
+def topo_da(m):
+    """Topologia di un Manifold: per i solidi che nascono da un booleano."""
+    from core.mesh.topologia import Topologia
+    k = m.to_mesh64()
+    return Topologia.da_triangoli(np.asarray(k.vert_properties)[:, :3],
+                                  np.asarray(k.tri_verts).astype(int))
+
+
+def cubo(x0, y0, z0, x1, y1, z1):
+    from manifold3d import Manifold
+    return Manifold.cube((x1 - x0, y1 - y0, z1 - z0)).translate((x0, y0, z0))
+
+
+def cilindro(cx, cy, z0, z1, r, r2=None, n=48):
+    from manifold3d import Manifold
+    return Manifold.cylinder(z1 - z0, r, r if r2 is None else r2, n).translate((cx, cy, z0))
