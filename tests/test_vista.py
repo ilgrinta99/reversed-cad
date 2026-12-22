@@ -185,3 +185,13 @@ def test_un_arco_di_ellisse_tronco_porta_i_suoi_semiassi():
     curve = [p for p in primitive(P, True) if p["t"] != "l"]
     assert len(curve) == 1
     assert curve[0]["arco_ellisse"] == pytest.approx((a, b), abs=0.02)
+
+
+def test_una_briciola_isolata_non_si_disegna_un_dettaglio_chiuso_si():
+    from core.drafting.vista import _senza_briciole
+    quadro = [{"t": "l", "a": a, "b": b} for a, b in (
+        ([5, 5], [5.1, 5]), ([5.1, 5], [5.1, 5.1]), ([5.1, 5.1], [5, 5.1]), ([5, 5.1], [5, 5]))]
+    lungo = [{"t": "l", "a": [0, 0], "b": [10, 0]}]
+    sola = [{"t": "l", "a": [2, 2], "b": [2.05, 2.01]}]
+    baffo = [{"t": "l", "a": [3, 0], "b": [3, 0.1]}]
+    assert _senza_briciole(quadro + lungo + sola + baffo) == quadro + lungo

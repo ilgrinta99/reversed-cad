@@ -16,8 +16,8 @@ from decimal import ROUND_HALF_UP, Decimal
 
 import numpy as np
 
-from core.drafting.vista import DIREZIONI, Ripresa, punti_primitiva
-from core.mesh.misure import STESSO, Elemento, Misure
+from core.drafting.vista import DIREZIONI, Ripresa, punti_primitiva, riferimento
+from core.mesh.misure import RIUNITI, STESSO, Elemento, Misure
 
 NOMI = {
     "fronte": "VISTA FRONTALE", "retro": "VISTA POSTERIORE",
@@ -29,6 +29,8 @@ PRINCIPALI = ("fronte", "sinistra", "alto")
 NASCOSTE_MAX = 24
 #: Quante viste oltre alle tre principali, al massimo.
 EXTRA_MAX = 9
+#: Quante quote a coordinate stanno su un lato restando leggibili.
+FILA_MAX = 18
 #: Un livello è mostrato da una linea lunga almeno così.
 LINEA_MINIMA = 0.3
 SIGLE = {"foro": "F", "tasca": "T", "rilievo": "R", "cupola": "C"}
@@ -73,6 +75,8 @@ class VistaQuotata:
     disegno: dict = field(default_factory=dict)
     quote_x: list[QuotaCoordinata] = field(default_factory=list)
     quote_y: list[QuotaCoordinata] = field(default_factory=list)
+    centri_x: list[QuotaCoordinata] = field(default_factory=list)   # assi dei fori
+    centri_y: list[QuotaCoordinata] = field(default_factory=list)
     ingombri: list[QuotaCoordinata] = field(default_factory=list)
     elementi: list[Siglato] = field(default_factory=list)
     curve: list[CurvaQuotata] = field(default_factory=list)
@@ -218,15 +222,18 @@ def _sezione(m: Misure, dir_: str, elementi: set[int], punto=None) -> _Candidata
 
 def _livelli_in_vista(m, disegno, u, w):
     out: dict[int, tuple[float, float, float]] = {}
-    lati = [p for p in disegno["visibili"] if p["t"] == "l"]
-    if not lati:
+    if not disegno["visibili"]:
         return out
-    A = np.array([p["a"] for p in lati])
-    B = np.array([p["b"] for p in lati])
+    capi = [(p["a"], p["b"]) if p["t"] == "l" else punti_primitiva(p)[[0, -1]].tolist()
+            for p in disegno["visibili"] if p["t"] not in ("c", "e")]
+    if not capi:
+        return out
+    A, B = np.array([a for a, _ in capi]), np.array([b for _, b in capi])
+    retta = np.array([p["t"] == "l" for p in disegno["visibili"] if p["t"] not in ("c", "e")])
     for asse_v, dir_ in ((0, u), (1, w)):
         k = int(np.abs(dir_).argmax())
         segno = 1.0 if dir_[k] > 0 else -1.0
-        dritte = np.abs(A[:, asse_v] - B[:, asse_v]) < STESSO
+        dritte = retta & (np.abs(A[:, asse_v] - B[:, asse_v]) < STESSO)
         for i, l in enumerate(m.livelli):
             if l.asse != k:
                 continue
@@ -264,6 +271,8 @@ def _assegna(m: Misure, scelte: list[_Candidata]) -> list[VistaQuotata]:
     _ingombri(m, viste)
     _coordinate(m, scelte, viste)
     _sigle(m, scelte, viste)
+    _centri(viste)
+    _zeri(viste)
     _curve(m, scelte, viste)
     _tracce(viste)
     # Una vista aggiunta che alla fine non porta niente non serve a nessuno.
@@ -292,15 +301,47 @@ def _coordinate(m, scelte, viste):
                              * (1.6 if x[1].piano is None else 1.0))
         q = QuotaCoordinata(l.asse, l.valore, su, da, a, l.scarto)
         (v.quote_x if v.assi[0] == l.asse else v.quote_y).append(q)
+
+
+def _centri(viste) -> None:
+    """La posizione dei fori e dei perni, quotata dove li si guarda di fronte."""
     for v in viste:
-        for quote, dir_ in ((v.quote_x, v.u), (v.quote_y, v.w)):
-            if quote:
-                # Una coordinata si legge da uno zero, e lo zero sta in quella vista.
+        n = np.cross(v.u, v.w)
+        gruppi: tuple[list, list] = ([], [])
+        for e in v.elementi:
+            if e.elemento.tipo not in ("foro", "rilievo", "tasca") or len(e.elemento.facce) < 1 \
+                    or abs(e.elemento.bocche[0].n @ n) < 0.99 \
+                    or np.ptp(e.contorno, axis=0).max() > 0.5 * max(
+                        v.disegno["bbox"][2] - v.disegno["bbox"][0],
+                        v.disegno["bbox"][3] - v.disegno["bbox"][1]):
+                continue
+            lo, hi = e.contorno.min(0), e.contorno.max(0)
+            for asse, dir_ in ((0, v.u), (1, v.w)):
                 k = int(np.abs(dir_).argmax())
-                x0, y0, x1, y1 = v.disegno["bbox"]
-                zero = (x0 if dir_[k] > 0 else x1) if quote is v.quote_x else (y0 if dir_[k] > 0 else y1)
-                quote.append(QuotaCoordinata(k, 0.0, zero, y0 if quote is v.quote_x else x0,
-                                             y0 if quote is v.quote_x else x0))
+                su, altro = float(e.centro[asse]), 1 - asse
+                fila = gruppi[asse]
+                gemella = next((q for q in fila if abs(q.su - su) < STESSO), None)
+                if gemella:
+                    gemella.da = min(gemella.da, float(lo[altro]))
+                    gemella.a = max(gemella.a, float(hi[altro]))
+                else:
+                    fila.append(QuotaCoordinata(k, abs(su), su, float(lo[altro]), float(hi[altro])))
+        for fila, quote, nome in ((gruppi[0], v.quote_x, "centri_x"), (gruppi[1], v.quote_y, "centri_y")):
+            fila = [q for q in fila if all(abs(q.su - r.su) >= STESSO for r in quote)]
+            # Troppe quote su un lato non si leggono: le posizioni restano in tabella.
+            if len(fila) + len(quote) <= FILA_MAX:
+                setattr(v, nome, fila)
+
+
+def _zeri(viste) -> None:
+    """Una coordinata si legge da uno zero, e lo zero sta in quella vista."""
+    for v in viste:
+        x0, y0, x1, y1 = v.disegno["bbox"]
+        for quote, centri, dir_, basso, alto, piede in (
+                (v.quote_x, v.centri_x, v.u, x0, x1, y0), (v.quote_y, v.centri_y, v.w, y0, y1, x0)):
+            if quote or centri:
+                k = int(np.abs(dir_).argmax())
+                quote.append(QuotaCoordinata(k, 0.0, basso if dir_[k] > 0 else alto, piede, piede))
                 quote.sort(key=lambda q: q.su)
 
 
@@ -338,7 +379,7 @@ def _curve(m, scelte, viste):
     fatte: list[tuple[int, np.ndarray]] = []
     for c, v in zip(scelte, viste):
         M = c.ripresa.M
-        lati = _lati_degli_elementi(m, M)
+        lati = _lati_degli_elementi(m, M, c.ripresa.piano)
         k = int(np.abs(M[2]).argmax())
         gruppi: dict[str, list] = {}
         spiegate = []
@@ -397,11 +438,24 @@ def _testo_curva(p) -> str | None:
     return ("racc. " if "raccordo" in p else "arco ell. ") + f"{numero(a)}×{numero(b)}"
 
 
-def _lati_degli_elementi(m, M) -> np.ndarray:
+def _lati_degli_elementi(m, M, piano=None) -> np.ndarray:
     fuori = []
     t = m.topo
     for e in m.elementi:
         F = t.F[e.facce]
+        if piano is not None:                 # anche dove il piano le taglia
+            T = t.V[F] @ M.T
+            z = T[:, :, 2] - piano
+            k = np.nonzero((z.min(1) < 0) & (z.max(1) > 0))[0]
+            capi = []
+            for i, j in ((0, 1), (1, 2), (2, 0)):
+                passa = (z[k, i] < 0) != (z[k, j] < 0)
+                f = np.where(passa, z[k, i] / np.where(passa, z[k, i] - z[k, j], 1.0), np.nan)
+                capi.append(T[k, i, :2] + (T[k, j, :2] - T[k, i, :2]) * f[:, None])
+            capi = np.stack(capi, 1)
+            ordine = np.argsort(np.isnan(capi[:, :, 0]), axis=1, kind="stable")
+            capi = np.take_along_axis(capi, ordine[:, :, None], 1)
+            fuori.append(np.hstack([capi[:, 0], capi[:, 1]]))
         for i, j in ((0, 1), (1, 2), (2, 0)):
             fuori.append(np.hstack([t.V[F[:, i]] @ M[:2].T, t.V[F[:, j]] @ M[:2].T]))
         for b in e.bocche:
@@ -426,34 +480,59 @@ def _su_segmenti(P, S, tol) -> bool:
 
 
 def _curve_non_spiegate(m, viste) -> list[str]:
-    """Le superfici curve che nessun raggio quotato racconta.
+    """Le superfici curve che nessuna quota racconta.
 
-    Un vertice è spiegato se in una vista cade su una curva quotata: l'arco di un
-    raccordo in profilo spiega tutto il raccordo, non solo il punto in cui si vede.
+    Una faccia è spiegata se in una vista cade tutta su una curva quotata — l'arco
+    di un raccordo in profilo spiega tutto il raccordo — oppure se di taglio sta
+    entro 0,05 mm da una linea dritta: lì vale la quota della linea.
     """
     out = []
+    t = m.topo
+    profili = []
+    for v in viste:
+        M = riferimento(v.u, v.w)
+        curve = [np.array(P) for P in v.disegno.get("curve_spiegate", ())]
+        S = np.vstack([np.hstack([P[:-1], P[1:]]) for P in curve]) if curve else np.zeros((0, 4))
+        R = np.array([[*p["a"], *p["b"]] for p in v.disegno["visibili"] if p["t"] == "l"])
+        R = R.reshape(-1, 4)
+        # La linea vale anche poco oltre il suo estremo: il gradino comincia lì.
+        d = R[:, 2:] - R[:, :2]
+        d *= 0.2 / np.maximum(np.linalg.norm(d, axis=1), 1e-9)[:, None]
+        profili.append((M, S, np.hstack([R[:, :2] - d, R[:, 2:] + d])))
     for c in m.curve:
-        resta = np.ones(len(c.vertici), bool)
-        for v in viste:
-            from core.drafting.vista import riferimento
-            Q = c.vertici @ riferimento(v.u, v.w)[:2].T
-            for P in v.disegno.get("curve_spiegate", ()):
-                P = np.array(P)
-                S = np.hstack([P[:-1], P[1:]])
-                k = np.nonzero(resta)[0]
-                if len(k) == 0:
-                    break
-                A, d = S[:, :2], S[:, 2:] - S[:, :2]
-                s = np.clip(((Q[k][:, None] - A[None]) * d[None]).sum(2)
-                            / np.maximum((d * d).sum(1), 1e-300)[None], 0, 1)
-                dist = np.linalg.norm(Q[k][:, None] - A[None] - d[None] * s[:, :, None], axis=2).min(1)
-                resta[k[dist < 0.03]] = False
-        quota = float(resta.mean())
-        if quota > 0.02:
-            p = c.vertici[resta].mean(0)
-            out.append(f"superficie curva attorno a {_posizione(p)}, {numero(c.area * quota)} mm² "
+        F = t.F[c.facce]
+        resta = np.ones(len(F), bool)
+        for M, S, R in profili:
+            k = np.nonzero(resta)[0]
+            if len(k) == 0:
+                break
+            punti, dove = np.unique(F[k], return_inverse=True)
+            dove = dove.reshape(-1, 3)
+            Q = t.V[punti] @ M[:2].T
+            spiegata = (_distanze(Q, S) < 0.03)[dove].all(1)
+            di_taglio = np.abs(t.N[c.facce[k]] @ M[2]) < 0.1
+            if di_taglio.any():
+                # La stessa linea per tutti e tre i vertici: tre linee diverse
+                # attorno a un raccordo piccolo non spiegano il raccordo.
+                for r in R:
+                    spiegata |= di_taglio & (_distanze(Q, r[None]) < RIUNITI)[dove].all(1)
+            resta[k[spiegata]] = False
+        area = float(t.A[c.facce[resta]].sum())
+        if area > 0.02 * c.area:
+            p = (t.V[F[resta]].mean(1) * t.A[c.facce[resta], None]).sum(0) / area
+            out.append(f"superficie curva attorno a {_posizione(p)}, {numero(area)} mm² "
                        "circa: nessun raggio la descrive")
     return out
+
+
+def _distanze(Q, S) -> np.ndarray:
+    """Di ogni punto dal segmento più vicino."""
+    if len(S) == 0:
+        return np.full(len(Q), np.inf)
+    A, d = S[:, :2], S[:, 2:] - S[:, :2]
+    s = np.clip(((Q[:, None] - A[None]) * d[None]).sum(2)
+                / np.maximum((d * d).sum(1), 1e-300)[None], 0, 1)
+    return np.linalg.norm(Q[:, None] - A[None] - d[None] * s[:, :, None], axis=2).min(1)
 
 
 # --------------------------------------------------------------------- tracce

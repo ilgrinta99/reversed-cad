@@ -243,7 +243,7 @@ class Ripresa:
             visibili = np.vstack([_segmenti_di_taglio(contorni), visibili])
         visibili = _unici(visibili)
         fuori = {
-            "visibili": _in_primitive(visibili),
+            "visibili": _senza_briciole(_in_primitive(visibili)),
             "nascosti": [],
             "sezione": [p.tolist() for corpo in contorni for p in corpo],
             "sezione_corpi": [[p.tolist() for p in corpo] for corpo in contorni],
@@ -258,6 +258,39 @@ class Ripresa:
         P = tutte.reshape(-1, 2)
         fuori["bbox"] = [float(v) for v in (*P.min(0), *P.max(0))] if len(P) else [0.0] * 4
         return fuori
+
+
+def _senza_briciole(primitive: list[dict], corta: float = 0.3) -> list[dict]:
+    """Toglie i trattini di decimi che non chiudono niente.
+
+    Dove una cupola è quasi piatta il contorno apparente si accende su un triangolo
+    e si spegne subito: resta un puntino che sul foglio sembra un difetto di stampa.
+    Un dettaglio vero, per piccolo che sia, si chiude su sé stesso o su altre linee.
+    """
+    P = [punti_primitiva(p) for p in primitive]
+    tieni = np.ones(len(P), bool)
+    corte = [i for i, q in enumerate(P) if primitive[i]["t"] != "c"
+             and np.ptp(q, axis=0).max() < corta]
+    cambiato = bool(corte)
+    while cambiato:
+        cambiato = False
+        for i in corte:
+            if not tieni[i]:
+                continue
+            altri = [P[j] for j in range(len(P)) if j != i and tieni[j]]
+            S = np.vstack([np.hstack([q[:-1], q[1:]]) for q in altri]) if altri else np.zeros((0, 4))
+            if any(_distanza_da_segmenti(e, S) > 0.01 for e in (P[i][0], P[i][-1])):
+                tieni[i] = False
+                cambiato = True
+    return [p for p, t in zip(primitive, tieni) if t]
+
+
+def _distanza_da_segmenti(p, S) -> float:
+    if len(S) == 0:
+        return float("inf")
+    v = S[:, 2:] - S[:, :2]
+    s = np.clip(((p - S[:, :2]) * v).sum(1) / np.maximum((v * v).sum(1), 1e-300), 0, 1)
+    return float(np.linalg.norm(p - S[:, :2] - v * s[:, None], axis=1).min())
 
 
 def _coprenti(t: Topologia, Q, davanti):

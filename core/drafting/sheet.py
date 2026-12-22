@@ -95,7 +95,19 @@ class Foglio(object):
         if s:
             self.p.append(('text', x, y, s, h, anc, rot, st, grassetto))
 
-    def tratteggio(self, poligoni, passo=2.0, ang=45.0):
+    def incolla(self, altro, dx, dy):
+        """Copia qui le primitive di un altro foglio, spostate."""
+        for pr in altro.p:
+            t = pr[0]
+            if t == 'line':
+                q = (t, pr[1] + dx, pr[2] + dy, pr[3] + dx, pr[4] + dy, pr[5])
+            elif t == 'fill':
+                q = (t, [(x + dx, y + dy) for x, y in pr[1]], pr[2])
+            else:
+                q = (t, pr[1] + dx, pr[2] + dy) + tuple(pr[3:])
+            self.p.append(q)
+
+    def tratteggio(self, poligoni, passo=2.0, ang=45.0, st='tratteggio'):
         """Campitura di sezione: rette parallele ritagliate sui poligoni."""
         pts = [q for poly in poligoni for q in poly]
         if not pts: return
@@ -110,7 +122,7 @@ class Foglio(object):
             a = (px - ca * diag, py - sa * diag)
             b = (px + ca * diag, py + sa * diag)
             for s0, s1 in _clip_segmento(a, b, poligoni):
-                self.linea(s0[0], s0[1], s1[0], s1[1], 'tratteggio')
+                self.linea(s0[0], s0[1], s1[0], s1[1], st)
 
     # -- quotatura ---------------------------------------------------------
     def quota_lineare(self, p1, p2, offset, testo=None, orizzontale=True, fuori=None):

@@ -1,5 +1,6 @@
 """Che cosa si disegna: ogni misura del pezzo deve finire in una vista che la mostra."""
 
+import numpy as np
 import pytest
 
 from core.drafting.progetto import progetta
@@ -65,3 +66,17 @@ def test_una_superficie_libera_si_dichiara_non_quotata():
     toro = Manifold.revolve(CrossSection.circle(3, 32).translate((10, 0)), 48)
     p = progetto(cubo(-20, -20, -10, 20, 20, 0) + toro.translate((0, 0, 0)))
     assert any("superficie curva" in s for s in p.scoperti)
+
+
+def test_il_profilo_di_una_cupola_tagliata_non_diventa_un_raggio():
+    from manifold3d import Manifold
+    s = cubo(0, 0, 0, 50, 50, 25) - cubo(3, 3, 3, 47, 47, 26)
+    d = Manifold.sphere(1, 96).scale((20, 8, 9)).translate((25, 1, 12)) ^ cubo(0, -20, 0, 50, 1, 25)
+    p = progetto(s + d)
+    assert [c.testo for v in p.viste for c in v.curve] == []
+
+
+def test_un_gradino_di_centesimi_su_una_parete_non_e_una_superficie_senza_quota():
+    """Dentro 0,05 mm vale la quota della parete, come per gli spigoli riuniti."""
+    f = [(0, 0), (30, 0), (30, 6), (29.99, 6.03), (29.97, 6.07), (29.951, 6.1), (29.951, 10), (0, 10)]
+    assert progetto(S.mesh(S.estruso(f, 0, 10))).scoperti == []
