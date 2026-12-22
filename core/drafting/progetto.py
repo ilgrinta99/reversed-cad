@@ -432,7 +432,7 @@ def _sigle(m, scelte, viste):
 
 def _curve(m, scelte, viste):
     """Raggi, diametri e raccordi dei contorni che non sono di un elemento."""
-    fatte: list[tuple[int, str, np.ndarray]] = []
+    fatte: list[tuple[int, np.ndarray]] = []      # direzione di vista e tratti
     for c, v in zip(scelte, viste):
         M = c.ripresa.M
         lati = _lati_degli_elementi(m, M, c.ripresa.piano)
@@ -450,11 +450,13 @@ def _curve(m, scelte, viste):
                 continue
             spiegate.append(P)
             mezzo = P[len(P) // 2]
-            # Lo stesso raccordo visto da davanti, da dietro e in sezione è uno.
-            posto = np.abs((P[0] + P[-1]) / 2 @ M[:2])
-            if any(q == k and d == testo and np.abs(posto - x).max() < 0.5 for q, d, x in fatte):
+            # Lo stesso raccordo visto da davanti, da dietro e in sezione è uno, anche se
+            # il raggio letto cambia di un centesimo o se ne vede solo un pezzo; due
+            # archi concentrici sono due.
+            Q = np.delete(np.abs(P @ M[:2]), k, axis=1)
+            if any(q == k and _distanze(Q, x).max() < 0.2 for q, x in fatte):
                 continue
-            fatte.append((k, testo, posto))
+            fatte.append((k, np.hstack([Q[:-1], Q[1:]])))
             corda = P[-1] - P[0]
             centro = np.array(p["c"]) if "c" in p else mezzo - _fuori(P)
             verso = mezzo - centro

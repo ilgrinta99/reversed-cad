@@ -102,3 +102,21 @@ def test_due_archi_concentrici_hanno_tutti_e_due_il_raggio():
     _, g = progetto(M.extrude(anello, 5))
     testi = {c.testo for v in g.viste for c in v.curve}
     assert {"R10", "R6"} <= testi
+
+
+def test_lo_stesso_raccordo_in_due_viste_ha_una_quota_sola():
+    """Il raggio letto in vista e in sezione differisce di un centesimo: è sempre lui."""
+    from core.mesh.loader import load_mesh
+    from core.mesh.pezzi import pezzi
+    from pathlib import Path
+    mesh = load_mesh(Path(__file__).parents[1] / "input" / "model.obj")
+    for p in pezzi(mesh):
+        visti = []
+        for v in progetta(rileva(p.topo)).viste:
+            k = int(np.abs(np.cross(v.u, v.w)).argmax())
+            M = np.array([v.u, v.w])
+            for c in v.curve:
+                if not c.testo.startswith("S"):
+                    posto = np.abs(c.punto @ M)
+                    assert not any(k == q and np.abs(posto - x).max() < 0.2 for q, x in visti), c.testo
+                    visti.append((k, posto))
