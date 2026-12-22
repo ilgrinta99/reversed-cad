@@ -80,3 +80,12 @@ def test_un_gradino_di_centesimi_su_una_parete_non_e_una_superficie_senza_quota(
     """Dentro 0,05 mm vale la quota della parete, come per gli spigoli riuniti."""
     f = [(0, 0), (30, 0), (30, 6), (29.99, 6.03), (29.97, 6.07), (29.951, 6.1), (29.951, 10), (0, 10)]
     assert progetto(S.mesh(S.estruso(f, 0, 10))).scoperti == []
+
+
+def test_una_cavita_grande_ha_le_pareti_e_il_fondo_quotati():
+    p = progetto(cubo(0, 0, 0, 40, 30, 20) - cubo(3, 4, 5, 36, 27, 21))
+    alto = next(v for v in p.viste if v.id == "alto")
+    sezione = next(v for v in p.viste if v.piano is not None)
+    assert [q.valore for q in alto.centri_x] == [3, 36]
+    assert [q.valore for q in alto.centri_y] == [4, 27]
+    assert [q.valore for q in sezione.centri_y] == [5]

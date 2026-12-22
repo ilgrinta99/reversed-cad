@@ -271,7 +271,7 @@ def _assegna(m: Misure, scelte: list[_Candidata]) -> list[VistaQuotata]:
     _ingombri(m, viste)
     _coordinate(m, scelte, viste)
     _sigle(m, scelte, viste)
-    _centri(viste)
+    _centri(m, viste)
     _zeri(viste)
     _curve(m, scelte, viste)
     _tracce(viste)
@@ -303,34 +303,65 @@ def _coordinate(m, scelte, viste):
         (v.quote_x if v.assi[0] == l.asse else v.quote_y).append(q)
 
 
-def _centri(viste) -> None:
-    """La posizione dei fori e dei perni, quotata dove li si guarda di fronte."""
+def _centri(m, viste) -> None:
+    """La posizione degli elementi, quotata dove li si guarda di fronte.
+
+    Di un foro si quota l'asse. Di una cavità larga come mezzo pezzo si quotano le
+    pareti — il suo centro non serve a nessuno — e, nella prima sezione che la apre,
+    il fondo.
+    """
+    fondi: set[int] = set()
     for v in viste:
-        n = np.cross(v.u, v.w)
+        M = riferimento(v.u, v.w)
+        x0, y0, x1, y1 = v.disegno["bbox"]
         gruppi: tuple[list, list] = ([], [])
+
+        def aggiungi(asse, su, da, a):
+            gemella = next((q for q in gruppi[asse] if abs(q.su - su) < STESSO), None)
+            if gemella:
+                gemella.da, gemella.a = min(gemella.da, da), max(gemella.a, a)
+            else:
+                k = int(np.abs(M[asse]).argmax())
+                gruppi[asse].append(QuotaCoordinata(k, abs(su), su, da, a))
+
         for e in v.elementi:
-            if e.elemento.tipo not in ("foro", "rilievo", "tasca") or len(e.elemento.facce) < 1 \
-                    or abs(e.elemento.bocche[0].n @ n) < 0.99 \
-                    or np.ptp(e.contorno, axis=0).max() > 0.5 * max(
-                        v.disegno["bbox"][2] - v.disegno["bbox"][0],
-                        v.disegno["bbox"][3] - v.disegno["bbox"][1]):
+            if e.elemento.tipo == "cupola" or abs(e.elemento.bocche[0].n @ M[2]) < 0.99:
                 continue
             lo, hi = e.contorno.min(0), e.contorno.max(0)
-            for asse, dir_ in ((0, v.u), (1, v.w)):
-                k = int(np.abs(dir_).argmax())
-                su, altro = float(e.centro[asse]), 1 - asse
-                fila = gruppi[asse]
-                gemella = next((q for q in fila if abs(q.su - su) < STESSO), None)
-                if gemella:
-                    gemella.da = min(gemella.da, float(lo[altro]))
-                    gemella.a = max(gemella.a, float(hi[altro]))
-                else:
-                    fila.append(QuotaCoordinata(k, abs(su), su, float(lo[altro]), float(hi[altro])))
+            grande = _grande(e.elemento, (x1 - x0, y1 - y0), hi - lo)
+            for asse in (0, 1):
+                fascia = float(lo[1 - asse]), float(hi[1 - asse])
+                if not grande:
+                    aggiungi(asse, float(e.centro[asse]), *fascia)
+                elif e.elemento.forma["t"] == "rettangolo":
+                    aggiungi(asse, float(lo[asse]), *fascia)
+                    aggiungi(asse, float(hi[asse]), *fascia)
+        if v.piano is not None:
+            for i, e in enumerate(m.elementi):
+                if i in fondi:
+                    continue
+                b = e.bocche[0]
+                asse = next((i for i in (0, 1) if abs(b.n @ M[i]) > 0.99), None)
+                if e.tipo != "tasca" or asse is None or e.profondita < 1.0:
+                    continue
+                Q = b.anello @ M.T
+                if not Q[:, 2].min() < v.piano < Q[:, 2].max():
+                    continue
+                if np.ptp(Q[:, 1 - asse]) < 0.5 * ((x1 - x0) if asse == 1 else (y1 - y0)):
+                    continue
+                fondi.add(i)
+                su = float(Q[:, asse].mean() - e.profondita * (b.n @ M[asse]))
+                aggiungi(asse, su, float(Q[:, 1 - asse].min()), float(Q[:, 1 - asse].max()))
         for fila, quote, nome in ((gruppi[0], v.quote_x, "centri_x"), (gruppi[1], v.quote_y, "centri_y")):
-            fila = [q for q in fila if all(abs(q.su - r.su) >= STESSO for r in quote)]
+            fila = [q for q in fila if q.valore > STESSO and all(abs(q.su - r.su) >= STESSO for r in quote)]
+            fila.sort(key=lambda q: q.valore)
             # Troppe quote su un lato non si leggono: le posizioni restano in tabella.
             if len(fila) + len(quote) <= FILA_MAX:
                 setattr(v, nome, fila)
+
+
+def _grande(e: Elemento, vista, lati) -> bool:
+    return e.tipo in ("tasca", "foro") and max(lati[0] / vista[0], lati[1] / vista[1]) > 0.5
 
 
 def _zeri(viste) -> None:

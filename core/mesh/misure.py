@@ -255,7 +255,7 @@ def _elemento(t, regione, giro, piane, chiuse, vicini) -> Elemento:
     dentro = _allaga(t, pareti, pol, asse, n, z0, B, chiuse, regione, cavo)
     h = np.abs(t.V[t.F[dentro]] @ n - z0)
     fondi = _fondi(t, dentro, n, z0, piane)
-    lontani = _bordo_lontano(t, dentro, giro, vicini, chiuse)
+    lontani = _bordo_lontano(t, dentro, giro, vicini, chiuse, np.abs(t.V @ n - z0) < STESSO)
     forma = _forma(pol)
     centro = _centro(pol, forma) @ B + n * z0
     if obliquo:
@@ -338,7 +338,8 @@ def _allaga(t, semi, pol, asse, n, z0, B, vicini, regione, cavo) -> np.ndarray:
     h = t.V @ n - z0
     # Una bombatura può essere più larga poco sopra la base: le sue strisce curve
     # restano sue anche se sporgono un poco dall'impronta.
-    ok = _dentro_o_vicino(Q, pol, 0.02) & ((h < STESSO) if cavo else (h > -STESSO))
+    # Uno sformo di un grado sposta l'uscita di un foro di qualche centesimo.
+    ok = _dentro_o_vicino(Q, pol, RIUNITI) & ((h < STESSO) if cavo else (h > -STESSO))
     buone = ok[t.F].all(1) & (t.piano != regione)
     if not cavo:
         largo = _dentro_o_vicino(Q, pol, 0.08 * float(np.ptp(pol, axis=0).max())) & (h > -STESSO)
@@ -386,8 +387,12 @@ def _fondi(t, facce, n, z0, piane) -> list[float]:
     return [v for i, v in enumerate(out) if i == 0 or v - out[i - 1] > STESSO]
 
 
-def _bordo_lontano(t, facce, giro, vicini, chiuse) -> np.ndarray:
-    """I vertici dove l'elemento finisce senza essere la sua bocca né un altro elemento."""
+def _bordo_lontano(t, facce, giro, vicini, chiuse, a_bocca) -> np.ndarray:
+    """I vertici dove l'elemento finisce senza essere la sua bocca né un altro elemento.
+
+    Uno spigolo tutto sul piano della bocca (`a_bocca`) è bocca anche se il contorno
+    lo scrive in un altro modo: un foro non sbocca da dove entra.
+    """
     bocca = {(min(int(a), int(b)), max(int(a), int(b))) for a, b in zip(giro, np.roll(giro, -1))}
     dentro = np.zeros(len(t.F), bool)
     dentro[facce] = True
@@ -397,7 +402,7 @@ def _bordo_lontano(t, facce, giro, vicini, chiuse) -> np.ndarray:
             g = vicini[f, j]
             a, b = int(t.F[f, j]), int(t.F[f, (j + 1) % 3])
             if (g < 0 or not dentro[g]) and (chiuse[f, j] >= 0 or g < 0) \
-                    and (min(a, b), max(a, b)) not in bocca:
+                    and (min(a, b), max(a, b)) not in bocca and not (a_bocca[a] and a_bocca[b]):
                 out |= {a, b}
     return np.array(sorted(out), int)
 

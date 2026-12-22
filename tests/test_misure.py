@@ -213,3 +213,14 @@ def test_i_fori_in_una_cupola_non_ne_sporcano_il_profilo():
     c = next(e for e in m.elementi if e.tipo == "cupola")
     assert c.profilo == "profilo per punti"
     assert len(m.elementi) == 2
+
+
+def test_un_foro_appena_storto_ha_una_profondita_sola():
+    """Un grado di inclinazione sposta l'uscita di centesimi: le pareti restano del foro."""
+    from manifold3d import CrossSection, Manifold
+    sagoma = CrossSection([[(0, 0), (6, 0), (6, 3), (3, 4), (0, 3)]]).translate((-3, -1.5))
+    storto = [[1, 0, 0.018, 0], [0, 1, 0.01, 0], [0, 0, 1, 0]]
+    s = cubo(-10, -10, 0, 10, 10, 2) - Manifold.extrude(sagoma, 4).translate((0, 0, -1)).transform(storto)
+    fori = [e for e in rileva(topo_da(s)).elementi if e.passante]
+    assert len(fori) == 1
+    assert fori[0].sbocco is None and fori[0].profondita == pytest.approx(2)

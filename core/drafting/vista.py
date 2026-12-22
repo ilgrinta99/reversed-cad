@@ -265,32 +265,45 @@ def _senza_briciole(primitive: list[dict], corta: float = 0.3) -> list[dict]:
 
     Dove una cupola è quasi piatta il contorno apparente si accende su un triangolo
     e si spegne subito: resta un puntino che sul foglio sembra un difetto di stampa.
-    Un dettaglio vero, per piccolo che sia, si chiude su sé stesso o su altre linee.
+    Un dettaglio vero, per piccolo che sia, si chiude su sé stesso o tocca altre linee.
     """
     P = [punti_primitiva(p) for p in primitive]
-    tieni = np.ones(len(P), bool)
     corte = [i for i, q in enumerate(P) if primitive[i]["t"] != "c"
              and np.ptp(q, axis=0).max() < corta]
-    cambiato = bool(corte)
-    while cambiato:
-        cambiato = False
-        for i in corte:
-            if not tieni[i]:
-                continue
-            altri = [P[j] for j in range(len(P)) if j != i and tieni[j]]
-            S = np.vstack([np.hstack([q[:-1], q[1:]]) for q in altri]) if altri else np.zeros((0, 4))
-            if any(_distanza_da_segmenti(e, S) > 0.01 for e in (P[i][0], P[i][-1])):
-                tieni[i] = False
-                cambiato = True
-    return [p for p, t in zip(primitive, tieni) if t]
+    if not corte:
+        return primitive
+    S = np.vstack([np.hstack([q[:-1], q[1:]]) for q in P])
+    di = np.concatenate([np.full(len(q) - 1, i) for i, q in enumerate(P)])
+    # Pezzetti attaccati fra loro si giudicano insieme: un arco minuto è una catena
+    # di pezzetti, e consumarla da un capo la cancellerebbe tutta.
+    tocca = {}
+    for i in corte:
+        capi = [_distanze_da_segmenti(e, S) < 0.05 for e in (P[i][0], P[i][-1])]
+        tocca[i] = set(di[capi[0] | capi[1]].tolist()) - {i}
+    via, visti = set(), set()
+    for i in corte:
+        if i in visti:
+            continue
+        gruppo, fronte = {i}, [i]
+        while fronte:
+            for g in tocca[fronte.pop()]:
+                if g in tocca and g not in gruppo:
+                    gruppo.add(g)
+                    fronte.append(g)
+        visti |= gruppo
+        insieme = np.vstack([P[g] for g in sorted(gruppo)])
+        lungo = np.ptp(insieme, axis=0).max()
+        solo = all(tocca[g] <= gruppo for g in gruppo)
+        chiuso = lungo > 0.05 and np.linalg.norm(insieme[0] - insieme[-1]) < 0.05
+        if solo and lungo < corta and not chiuso:
+            via |= gruppo
+    return [p for i, p in enumerate(primitive) if i not in via]
 
 
-def _distanza_da_segmenti(p, S) -> float:
-    if len(S) == 0:
-        return float("inf")
+def _distanze_da_segmenti(p, S) -> np.ndarray:
     v = S[:, 2:] - S[:, :2]
     s = np.clip(((p - S[:, :2]) * v).sum(1) / np.maximum((v * v).sum(1), 1e-300), 0, 1)
-    return float(np.linalg.norm(p - S[:, :2] - v * s[:, None], axis=1).min())
+    return np.linalg.norm(p - S[:, :2] - v * s[:, None], axis=1)
 
 
 def _coprenti(t: Topologia, Q, davanti):

@@ -193,5 +193,12 @@ def test_una_briciola_isolata_non_si_disegna_un_dettaglio_chiuso_si():
         ([5, 5], [5.1, 5]), ([5.1, 5], [5.1, 5.1]), ([5.1, 5.1], [5, 5.1]), ([5, 5.1], [5, 5]))]
     lungo = [{"t": "l", "a": [0, 0], "b": [10, 0]}]
     sola = [{"t": "l", "a": [2, 2], "b": [2.05, 2.01]}]
-    baffo = [{"t": "l", "a": [3, 0], "b": [3, 0.1]}]
-    assert _senza_briciole(quadro + lungo + sola + baffo) == quadro + lungo
+    attaccato = [{"t": "l", "a": [3, 0], "b": [3, 0.1]}]
+    assert _senza_briciole(quadro + lungo + sola + attaccato) == quadro + lungo + attaccato
+
+
+def test_un_arco_fatto_di_pezzetti_non_si_consuma_da_un_capo():
+    from core.drafting.vista import _senza_briciole
+    P = np.c_[np.linspace(0, 1, 11), np.zeros(11)]
+    catena = [{"t": "l", "a": a.tolist(), "b": b.tolist()} for a, b in zip(P, P[1:])]
+    assert _senza_briciole(catena) == catena
