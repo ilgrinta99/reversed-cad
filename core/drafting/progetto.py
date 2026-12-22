@@ -32,6 +32,8 @@ NASCOSTE_MAX = 24
 EXTRA_MAX = 9
 #: Quante quote a coordinate stanno su un lato restando leggibili.
 FILA_MAX = 18
+#: Quante sezioni si aggiungono, al massimo, solo per mostrare la profondità delle tasche.
+FONDI_MAX = 4
 #: Un livello è mostrato da una linea lunga almeno così.
 LINEA_MINIMA = 0.3
 SIGLE = {"foro": "F", "tasca": "T", "rilievo": "R", "cupola": "C"}
@@ -53,6 +55,21 @@ class Siglato:
     elemento: Elemento
     contorno: np.ndarray          # bocca, in coordinate vista
     centro: np.ndarray
+
+
+@dataclass
+class FondoQuotato:
+    """La profondità di una tasca, letta nella sezione che la attraversa."""
+    elemento: Elemento
+    profondita: float
+    punto: np.ndarray             # sul fondo, in coordinate vista
+    verso: np.ndarray             # verso la bocca
+    sigle: list[str] = field(default_factory=list)      # le tasche uguali tagliate qui
+
+    @property
+    def testo(self) -> str:
+        chi = ", ".join(self.sigle[:3]) + ("…" if len(self.sigle) > 3 else "")
+        return f"{chi} prof. {numero(self.profondita)}"
 
 
 @dataclass
@@ -81,6 +98,7 @@ class VistaQuotata:
     ingombri: list[QuotaCoordinata] = field(default_factory=list)
     elementi: list[Siglato] = field(default_factory=list)
     curve: list[CurvaQuotata] = field(default_factory=list)
+    fondi: list[FondoQuotato] = field(default_factory=list)
     tracce: list[tuple] = field(default_factory=list)     # (lettera, orizzontale, quota, verso)
 
     @property
@@ -99,6 +117,7 @@ class Progetto:
     iso: dict
     scoperti: list[str]
     forme: list[Forma] = field(default_factory=list)      # sfere, coni, tori: S1, S2…
+    solo_in_tabella: int = 0      # tasche diverse la cui profondità nessuna sezione mostra
 
 
 def numero(v: float) -> str:
@@ -113,9 +132,10 @@ def numero(v: float) -> str:
 
 class _Candidata:
     def __init__(self, m: Misure, id_: str, piano: float | None = None):
-        self.id, self.piano = id_, piano
+        self.id = id_
         self.u, self.w = DIREZIONI[id_]
         self.ripresa = Ripresa(m.topo, self.u, self.w, piano)
+        self.piano = self.ripresa.piano      # quello vero: scansa i vertici di un soffio
         self.vede = {i for i, e in enumerate(m.elementi)
                      if any(self.ripresa.vede(b) for b in e.bocche)}
         self._disegno = None
@@ -150,8 +170,8 @@ def progetta(m: Misure) -> Progetto:
               and e.profondita > 0.4 * float((m.topo.alto - m.topo.basso) @ np.abs(e.n))]
     if tasche:
         grande = max(tasche, key=lambda e: e.forma.get("l", 0) * e.forma.get("w", 0))
-        dir_ = "fronte" if abs(grande.n[1]) < 0.5 else "sinistra"
-        scelte.append(_sezione(m, dir_, elementi, grande.centro))
+        if (s := _sezione_della_tasca(m, grande, elementi)) is not None:
+            scelte.append(s)
         elementi, livelli = mancano()
 
     while (elementi or livelli) and len(scelte) < len(PRINCIPALI) + EXTRA_MAX:
@@ -172,6 +192,7 @@ def progetta(m: Misure) -> Progetto:
         scelte.append(migliore)
         elementi, livelli = mancano()
 
+    scelte += _sezioni_dei_fondi(m, scelte)
     for centro in _camere_curve(m):
         if not any(c.piano is not None and _taglia(c, centro) for c in scelte):
             if (s := _sezione(m, "fronte", set(), centro)) is not None:
@@ -189,7 +210,9 @@ def progetta(m: Misure) -> Progetto:
     scoperti += [f"cupola in {_posizione(e.centro)}: superficie curva libera, quotata solo "
                  "nell'ingombro" for e in m.elementi if e.tipo == "cupola" and not e.profilo]
     iso = Ripresa(m.topo, *DIREZIONI["iso"]).disegno(nascosti=False)
-    return Progetto(m, viste, iso, scoperti, forme)
+    mostrate = set().union(*(_tagliate_da(m, c) for c in scelte if c.piano is not None))
+    resto = {_uguali(e) for e in m.elementi if _cieco(e)} - mostrate
+    return Progetto(m, viste, iso, scoperti, forme, len(resto))
 
 
 def _camere_curve(m) -> list[np.ndarray]:
@@ -211,6 +234,206 @@ def _taglia(c, centro) -> bool:
 
 def _estremo(m, l) -> bool:
     return min(abs(l.valore - m.topo.basso[l.asse]), abs(l.valore - m.topo.alto[l.asse])) < STESSO
+
+
+# ---------------------------------------------------------- profondità in sezione
+
+
+def _cieco(e: Elemento) -> bool:
+    return e.tipo == "tasca" or (e.tipo == "foro" and not e.passante)
+
+
+def _uguali(e: Elemento) -> tuple:
+    """Due tasche con la stessa misura e la stessa profondità si mostrano una volta."""
+    return e.tipo, misura_elemento(e), numero(e.profondita), int(np.abs(e.n).argmax())
+
+
+def _piani_della_tasca(e: Elemento, k: int) -> tuple[float, float, float]:
+    """Fra quali quote un piano normale a `k` taglia bene la tasca, e la migliore.
+
+    Una sede tonda si taglia sull'asse, altrimenti in sezione sembra più stretta di
+    com'è; una con i lati dritti dovunque, purché non a filo di una parete.
+    """
+    lo, hi = float(e.bocche[0].anello[:, k].min()), float(e.bocche[0].anello[:, k].max())
+    c, largo = (lo + hi) / 2, hi - lo
+    gioco = (0.05 if e.forma["t"] in ("cerchio", "ellisse", "asola") else 0.4) * largo
+    return c - gioco, c + gioco, c
+
+
+def _fondo(m: Misure, e: Elemento, M, piano: float) -> tuple[np.ndarray, np.ndarray] | None:
+    """Il punto del fondo che il piano attraversa e il verso della bocca, in vista.
+
+    None se la sezione non mostra la profondità vera: il piano passa di lato, o la
+    guarda di fronte invece che di taglio.
+    """
+    b, t = e.bocche[0], m.topo
+    if abs(float(b.n @ M[2])) > 0.02:
+        return None
+    T = t.V[t.F[e.facce]] @ M.T
+    z = T[:, :, 2] - piano
+    S = _capi_del_taglio(T, z)
+    if not len(S):
+        return None
+    verso, b_centro = M[:2] @ b.n, b.centro
+    verso = verso / np.linalg.norm(verso)
+    h = (M[:2] @ b_centro) @ verso - S @ verso            # profondità dei due capi
+    giu = np.nonzero((np.abs(h - e.profondita) < STESSO).all(1))[0]
+    if not len(giu):
+        return None
+    # I triangoli spezzano il fondo in tanti tratti: si punta a metà del più lungo intero.
+    lungo = np.array([-verso[1], verso[0]])
+    tratti = np.sort(S[giu] @ lungo, axis=1)
+    interi: list[list[float]] = []
+    for a, b in tratti[np.argsort(tratti[:, 0])]:
+        if interi and a <= interi[-1][1] + STESSO:
+            interi[-1][1] = max(interi[-1][1], b)
+        else:
+            interi.append([a, b])
+    a, b = max(interi, key=lambda t: t[1] - t[0])
+    fondo = (M[:2] @ b_centro) @ verso - e.profondita
+    return lungo * (a + b) / 2 + verso * fondo, verso
+
+
+def _capi_del_taglio(T, z) -> np.ndarray:
+    """I segmenti (n, 2, 2) in cui il piano taglia i triangoli."""
+    k = np.nonzero((z.min(1) < 0) & (z.max(1) > 0))[0]
+    capi = []
+    for i, j in ((0, 1), (1, 2), (2, 0)):
+        passa = (z[k, i] < 0) != (z[k, j] < 0)
+        f = np.where(passa, z[k, i] / np.where(passa, z[k, i] - z[k, j], 1.0), np.nan)
+        capi.append(T[k, i, :2] + (T[k, j, :2] - T[k, i, :2]) * f[:, None])
+    capi = np.stack(capi, 1)
+    ordine = np.argsort(np.isnan(capi[:, :, 0]), axis=1, kind="stable")
+    return np.take_along_axis(capi, ordine[:, :, None], 1)[:, :2]
+
+
+def _tagliate(m: Misure, u, w, quota: float) -> set[tuple]:
+    """Le tasche, per misura, di cui un piano a quella coordinata mostra il fondo."""
+    M = riferimento(u, w)
+    k = int(np.abs(M[2]).argmax())
+    piano = None
+    out: set[tuple] = set()
+    for e in m.elementi:
+        if not _cieco(e) or abs(float(e.n @ M[2])) > 0.02:
+            continue
+        lo, hi, _ = _piani_della_tasca(e, k)
+        if not lo <= quota <= hi or (chiave := _uguali(e)) in out:
+            continue
+        piano = _generico(m, M, quota) if piano is None else piano
+        if _fondo(m, e, M, piano) is not None:
+            out.add(chiave)
+    return out
+
+
+def _generico(m: Misure, M, quota: float) -> float:
+    """Il piano `n · p` che passa di lì senza toccare vertici."""
+    k = int(np.abs(M[2]).argmax())
+    z = np.unique(m.topo.V[np.unique(m.topo.F), k]) * M[2][k]
+    piano = quota * M[2][k]
+    return next((p for p in piano - np.arange(200) * 3.7e-5 if np.abs(z - p).min() > 1e-5), piano)
+
+
+def _piani(m: Misure, k: int) -> list[float]:
+    """Dove ha senso tagliare per vedere le tasche: sui loro centri, mai a filo di una faccia."""
+    pareti = np.array([l.valore for l in m.livelli if l.asse == k] or [np.inf])
+    fuori = set()
+    for e in m.elementi:
+        if _cieco(e) and abs(e.n[k]) < 0.02:
+            lo, hi, c = _piani_della_tasca(e, k)
+            for q in (c, c + 0.3 * (hi - c), c - 0.3 * (c - lo)):
+                if np.abs(pareti - q).min() > 0.02:
+                    fuori.add(round(q, 4))
+                    break
+    return sorted(fuori)
+
+
+def _sezione_della_tasca(m: Misure, e: Elemento, mancanti: set[int]) -> _Candidata | None:
+    """La sezione che attraversa quella tasca e, insieme, più altre possibile.
+
+    Lo stesso taglio si può guardare da due parti: si sceglie quella che mostra anche
+    gli elementi che ancora non si vedono, e si risparmia una sezione.
+    """
+    prove = []
+    for ordine, dir_ in enumerate(("fronte", "sinistra", "retro", "destra", "alto")):
+        u, w = DIREZIONI[dir_]
+        k = int(np.abs(np.cross(u, w)).argmax())
+        if abs(e.n[k]) > 0.02:
+            continue
+        lo, hi, c = _piani_della_tasca(e, k)
+        for q in _piani(m, k):
+            if lo <= q <= hi and _uguali(e) in (viste := _tagliate(m, u, w, q)):
+                prove.append((len(viste), -ordine, -abs(q - c), dir_, q))
+    if not prove:
+        return _sezione(m, "fronte" if abs(e.n[1]) < 0.5 else "sinistra", set(), e.centro)
+    prove = sorted((p for p in prove if p[0] == max(prove)[0]), reverse=True)[:12]
+
+    def mostrati(p):
+        *_, dir_, q = p
+        ripresa = Ripresa(m.topo, *DIREZIONI[dir_], _lungo_la_vista(dir_, q))
+        return sum(any(ripresa.vede(b) for b in m.elementi[i].bocche) for i in mancanti)
+    *_, dir_, q = max(prove, key=lambda p: (mostrati(p), p)) if mancanti else prove[0]
+    return _Candidata(m, dir_, _lungo_la_vista(dir_, q))
+
+
+def _lungo_la_vista(dir_: str, quota: float) -> float:
+    """Da coordinata del pezzo a quota `n · p` di quella vista."""
+    n = np.cross(*DIREZIONI[dir_])
+    return quota * float(n[int(np.abs(n).argmax())])
+
+
+def _sezioni_dei_fondi(m: Misure, scelte: list[_Candidata]) -> list[_Candidata]:
+    """Le sezioni che mancano perché di ogni tasca si legga la profondità."""
+    da_fare = {_uguali(e) for e in m.elementi if _cieco(e)}
+    for c in scelte:
+        if c.piano is not None:
+            da_fare -= _tagliate_da(m, c)
+    out: list[_Candidata] = []
+    while da_fare and len(out) < FONDI_MAX and len(scelte) + len(out) < len(PRINCIPALI) + EXTRA_MAX:
+        prove = []
+        for ordine, dir_ in enumerate(("fronte", "sinistra", "alto")):
+            u, w = DIREZIONI[dir_]
+            for q in _piani(m, int(np.abs(np.cross(u, w)).argmax())):
+                prove.append((len(_tagliate(m, u, w, q) & da_fare), -ordine, -q, dir_, q))
+        if not prove or max(prove)[0] == 0:
+            break                                # la profondità resta scritta in tabella
+        *_, dir_, q = max(prove)
+        out.append(_Candidata(m, dir_, _lungo_la_vista(dir_, q)))
+        da_fare -= _tagliate_da(m, out[-1])
+    return out
+
+
+def _tagliate_da(m: Misure, c: _Candidata) -> set[tuple]:
+    k = int(np.abs(c.ripresa.M[2]).argmax())
+    return _tagliate(m, c.u, c.w, c.piano * c.ripresa.M[2][k])
+
+
+def _fondi(m: Misure, scelte, viste) -> None:
+    """Scrive ogni profondità nella prima sezione che la mostra, una volta sola."""
+    sigle = {id(s.elemento): s.sigla for v in viste for s in v.elementi}
+    fatte: set[tuple] = set()
+    for c, v in zip(scelte, viste):
+        if v.piano is None:
+            continue
+        M = c.ripresa.M
+        k = int(np.abs(M[2]).argmax())
+        qui: dict[tuple, FondoQuotato] = {}
+        for e in m.elementi:
+            chiave = _uguali(e)
+            if not _cieco(e) or chiave in fatte or id(e) not in sigle or abs(float(e.n @ M[2])) > 0.02:
+                continue
+            lo, hi, _ = _piani_della_tasca(e, k)
+            if not lo <= c.piano * M[2][k] <= hi or (x := _fondo(m, e, M, c.ripresa.piano)) is None:
+                continue
+            f = qui.setdefault(chiave, FondoQuotato(e, e.profondita, *x))
+            f.sigle.append(sigle[id(e)])
+        fatte |= set(qui)
+        for f in qui.values():
+            f.sigle.sort(key=lambda s: (s[0], int(s[1:])))
+            # Il fondo di una cavità grande ha già la sua quota a coordinata.
+            su = [q.su for q in (*v.centri_x, *v.centri_y)]
+            asse = int(np.abs(f.verso).argmax())
+            if not any(abs(q - f.punto[asse]) < STESSO for q in su):
+                v.fondi.append(f)
 
 
 def _sezione(m: Misure, dir_: str, elementi: set[int], punto=None) -> _Candidata | None:
@@ -238,7 +461,7 @@ def _sezione(m: Misure, dir_: str, elementi: set[int], punto=None) -> _Candidata
         for q in mezzi:
             r = Ripresa(m.topo, u, w, q * n[k])
             presi = sum(any(r.vede(b) for b in m.elementi[i].bocche) for i in elementi)
-            prove.append((presi, largo[q], -abs(q - centro), q))
+            prove.append((presi, len(_tagliate(m, u, w, q)), largo[q], -abs(q - centro), q))
         q = max(prove)[-1]
     else:
         q = min(mezzi, key=lambda q: abs(q - centro) - 0.5 * largo[q])
@@ -297,6 +520,7 @@ def _assegna(m: Misure, scelte: list[_Candidata]) -> list[VistaQuotata]:
     _coordinate(m, scelte, viste)
     _sigle(m, scelte, viste)
     _centri(m, viste)
+    _fondi(m, scelte, viste)
     _zeri(viste)
     _curve(m, scelte, viste)
     _tracce(viste)

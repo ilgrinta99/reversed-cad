@@ -132,3 +132,57 @@ def test_due_file_lunghe_non_si_toccano_nell_angolo():
     t = t.trasformata(np.eye(3), -t.basso)
     tavola = componi([(Pezzo(t, 1, 1, 0.0, ""), progetta(rileva(t)))], {})
     assert [collisioni(f) for f in tavola.fogli] == [[]] * len(tavola.fogli)
+
+
+# --- il foglio del coperchio
+
+
+def _coperchio():
+    from tests.test_progetto import _coperchio as c
+    return c()
+
+
+def _assonometrie(f):
+    """Le linee «sottile» in obliquo: sul foglio le ha solo la vista 3D."""
+    return [p for p in f.p if p[0] == "line" and p[-1] == "sottile"
+            and abs(p[1] - p[3]) > 0.5 and abs(p[2] - p[4]) > 0.5]
+
+
+def test_il_coperchio_sta_in_un_foglio_solo_con_vista_3d_e_scala_grande():
+    t = tavola(_coperchio())
+    assert len(t.fogli) == 1
+    assert {v.scala for v in t.viste} == {2}
+    assert _assonometrie(t.fogli[0])
+    assert collisioni(t.fogli[0]) == []
+
+
+@pytest.mark.parametrize("nome", CASI)
+def test_ogni_pezzo_ha_la_sua_vista_3d(nome):
+    assert any(_assonometrie(f) for f in tavola(CASI[nome]).fogli)
+
+
+def test_la_profondita_e_scritta_in_sezione():
+    s = scritte(tavola(_coperchio()))
+    assert any(x.endswith("prof. 0,5") for x in s) and any(x.endswith("prof. 1,5") for x in s)
+
+
+def test_la_distinta_dice_in_che_foglio_sta_ogni_pezzo():
+    t = tavola(CASI["scatola"], _coperchio())
+    dove = [sorted({v.foglio + 1 for v in t.viste if v.pezzo == k}) for k in (0, 1)]
+    s = scritte(t, 0)
+    assert "Foglio" in s
+    for fogli in dove:
+        assert (str(fogli[0]) if len(fogli) == 1 else f"{fogli[0]}–{fogli[-1]}") in s
+
+
+def test_i_nomi_dei_pezzi_vanno_in_distinta_e_nel_cartiglio():
+    t = tavola(CASI["piastra"], _coperchio(), pezzi=["Scatola", ""])
+    assert scritte(t, 0).count("Scatola") == 2 and "Pezzo 2" in scritte(t, 0)
+    for v in t.viste:
+        assert ("Scatola", "Pezzo 2")[v.pezzo] in scritte(t, v.foglio)
+    assert t.nomi == ["Scatola", "Pezzo 2"]
+
+
+def test_un_nome_lungo_non_tocca_niente():
+    t = tavola(CASI["piastra"], _coperchio(), pezzi=["W" * 60, "Coperchio " * 6])
+    assert [collisioni(f) for f in t.fogli] == [[]] * len(t.fogli)

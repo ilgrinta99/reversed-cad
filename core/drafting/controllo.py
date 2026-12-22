@@ -29,8 +29,8 @@ AREA = 1e-3
 def controlla(coppie, tavola: Tavola) -> dict:
     """`coppie` = [(Pezzo, Progetto)] come date a `componi`. Il risultato è JSON."""
     prove = [_viste(coppie, tavola), _sezioni(coppie, tavola), _quote(coppie, tavola),
-             _elementi(coppie), _testi(coppie, tavola), _foglio(tavola), _completezza(coppie),
-             _mesh(coppie)]
+             _elementi(coppie, tavola.nomi), _testi(coppie, tavola), _foglio(tavola),
+             _completezza(coppie, tavola.nomi), _mesh(coppie, tavola.nomi)]
     motivi = [m for p in prove for m in p.pop("motivi")]
     return {"pronto": all(p["ok"] for p in prove), "motivi": motivi, "prove": prove,
             "pezzi": len(coppie), "fogli": len(tavola.fogli)}
@@ -200,6 +200,13 @@ def _quote(coppie, tavola) -> dict:
             peggio = max(peggio, d)
             if d > 1e-6:
                 motivi.append(f"{v.nome}: l'ingombro {numero(q.valore)} non è quello del modello")
+        for f in v.vista.fondi:
+            quante += 1
+            d = _scarto_fondo(coppie[v.pezzo][0].topo, v, f)
+            if math.isfinite(d):
+                peggio = max(peggio, d)
+            if d > LINEA:
+                motivi.append(f"{v.nome}: la profondità «{f.testo}» non torna sul modello")
         centri = [e.elemento for e in v.vista.elementi]
         M = riferimento(v.vista.u, v.vista.w)
         for asse, fila in ((0, v.vista.centri_x), (1, v.vista.centri_y)):
@@ -217,24 +224,54 @@ def _quote(coppie, tavola) -> dict:
     return _prova("Quote", "coordinate e ingombri contro i vertici", quante, peggio, motivi)
 
 
-def _elementi(coppie) -> dict:
+def _scarto_fondo(topo, v: VistaInTavola, f) -> float:
+    """La profondità scritta in sezione, rimisurata sul contorno tagliato della mesh.
+
+    Tre cose: il richiamo tocca il bordo del materiale, sopra c'è il vuoto, e alla
+    profondità dichiarata c'è davvero la faccia su cui la tasca si apre.
+    """
+    M = riferimento(v.vista.u, v.vista.w)
+    T = topo.V[topo.F] @ M.T
+    z = T[:, :, 2] - v.vista.piano
+    k = np.nonzero((z.min(1) < 0) & (z.max(1) > 0))[0]
+    S = _taglio(T[k], z[k])
+    p, verso = np.asarray(f.punto, float), np.asarray(f.verso, float)
+    tocca = float(_distanze(p[None], S)[0][0])
+    if _nel_pieno(p + verso * f.profondita / 2, S):
+        return math.inf
+    capi = np.vstack([S[:, :2], S[:, 2:]]) @ verso
+    return max(tocca, float(np.abs(capi - (p @ verso + f.profondita)).min()))
+
+
+def _nel_pieno(q, S) -> bool:
+    """Quanti bordi incontra una semiretta uscente da `q`: dispari, è dentro il materiale."""
+    d = np.array([math.cos(0.7371), math.sin(0.7371)])
+    n = np.array([-d[1], d[0]])
+    a, b = (S[:, :2] - q) @ n, (S[:, 2:] - q) @ n
+    passa = (a < 0) != (b < 0)
+    t = a[passa] / (a[passa] - b[passa])
+    P = S[passa, :2] + (S[passa, 2:] - S[passa, :2]) * t[:, None]
+    return bool(((P - q) @ d > 0).sum() % 2)
+
+
+def _elementi(coppie, nomi) -> dict:
     """Diametri, lati e profondità rimisurati sulle facce, senza ripassare dai fit."""
     peggio, quanti, motivi = 0.0, 0, []
-    for k, (p, g) in enumerate(coppie, 1):
+    for nome, (p, g) in zip(nomi, coppie):
         for v in g.viste:
             for s in v.elementi:
                 quanti += 1
                 d = _scarto_elemento(p.topo, s.elemento)
                 peggio = max(peggio, d)
                 if d > LINEA:
-                    motivi.append(f"pezzo {k}, {s.sigla} {misura_elemento(s.elemento)}: "
+                    motivi.append(f"{nome}, {s.sigla} {misura_elemento(s.elemento)}: "
                                   f"rimisurato, si scosta di {numero(d)} mm")
         for i, f in enumerate(g.forme, 1):
             quanti += 1
             d = f.scarto(p.topo)
             peggio = max(peggio, d)
             if d > LINEA:
-                motivi.append(f"pezzo {k}, S{i} {misura_forma(f)}: rimisurato, si scosta di "
+                motivi.append(f"{nome}, S{i} {misura_forma(f)}: rimisurato, si scosta di "
                               f"{numero(d)} mm")
     return _prova("Elementi", "fori, tasche e rilievi rimisurati", quanti, peggio, motivi)
 
@@ -272,7 +309,7 @@ def _testi(coppie, tavola) -> dict:
         scritti = [p[3] for p in tavola.fogli[v.foglio].p if p[0] == "text"]
         attesi = [numero(q.valore) for q in (*v.vista.quote, *v.vista.centri_x, *v.vista.centri_y,
                                              *v.vista.ingombri)]
-        attesi += [c.testo for c in v.vista.curve]
+        attesi += [c.testo for c in v.vista.curve] + [f.testo for f in v.vista.fondi]
         for a in attesi:
             quanti += 1
             if not any(a == s or s.endswith("× " + a) for s in scritti):
@@ -281,6 +318,21 @@ def _testi(coppie, tavola) -> dict:
             quanti += 1
             if not any(s.split("  ")[0] == e.sigla for s in scritti):
                 motivi.append(f"{v.nome}: manca la sigla {e.sigla}")
+    if len(coppie) > 1:                    # la distinta manda al foglio giusto
+        righe: dict[tuple, list] = {}
+        for f in tavola.fogli[:min(v.foglio for v in tavola.viste)]:
+            for p in sorted((p for p in f.p if p[0] == "text"), key=lambda p: p[1]):
+                righe.setdefault((id(f), round(p[2], 1)), []).append(p[3])
+        for k, nome in enumerate(tavola.nomi):
+            quanti += 1
+            fogli = [v.foglio for v in tavola.viste if v.pezzo == k]
+            sul_foglio = [p[3] for p in tavola.fogli[fogli[0]].p if p[0] == "text"]
+            if not any(s.startswith(nome) for s in sul_foglio):
+                motivi.append(f"{nome}: il nome non è sul suo foglio")
+            # Le celle della riga: nome, quantità, ingombro, volume, foglio.
+            if not any(r[0].startswith(nome) and len(r) > 4 and r[4].split("–")[0] == str(fogli[0] + 1)
+                       for r in righe.values()):
+                motivi.append(f"{nome}: la distinta non dice in che foglio sta")
     tutti = [p[3] for f in tavola.fogli for p in f.p if p[0] == "text"]
     for _, g in coppie:
         for v in g.viste:
@@ -309,19 +361,19 @@ def _foglio(tavola) -> dict:
     return _prova("Leggibilità", "testi liberi da linee e da altri testi", quanti, None, motivi)
 
 
-def _completezza(coppie) -> dict:
+def _completezza(coppie, nomi) -> dict:
     motivi, quanti = [], 0
-    for k, (_, g) in enumerate(coppie, 1):
+    for nome, (_, g) in zip(nomi, coppie):
         quanti += len(g.misure.elementi) + len(g.misure.livelli) + len(g.misure.curve)
-        testa = f"pezzo {k}: " if len(coppie) > 1 else ""
+        testa = f"{nome}: " if len(coppie) > 1 else ""
         motivi += [testa + s for s in g.scoperti]
     return _prova("Completezza", "elementi, spigoli e curve con la loro quota", quanti, None, motivi)
 
 
-def _mesh(coppie) -> dict:
+def _mesh(coppie, nomi) -> dict:
     motivi = []
-    for k, (p, _) in enumerate(coppie, 1):
-        testa = f"pezzo {k}: " if len(coppie) > 1 else ""
+    for nome, (p, _) in zip(nomi, coppie):
+        testa = f"{nome}: " if len(coppie) > 1 else ""
         if not p.topo.chiusa:
             motivi.append(testa + "il modello 3D ha dei buchi, non è un solido chiuso")
         elif p.topo.volume <= 0:

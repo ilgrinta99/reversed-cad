@@ -33,7 +33,10 @@ def test_una_tasca_nella_parete_interna_chiama_una_sezione():
     p = progetto(s)
     assert p.scoperti == []
     con = [v for v in p.viste if any(e.elemento.profondita < 3 for e in v.elementi)]
-    assert len(con) == 1 and con[0].piano is not None and con[0].lettera == "A"
+    assert len(con) == 1 and con[0].piano is not None
+    # Una sezione la guarda di fronte, l'altra la taglia e ne dice la profondità.
+    assert len([v for v in p.viste if v.piano is not None]) == 2
+    assert [f.testo for v in p.viste for f in v.fondi] == ["T2 prof. 2"]
 
 
 def test_un_foro_sul_retro_chiama_la_vista_posteriore():
@@ -89,3 +92,44 @@ def test_una_cavita_grande_ha_le_pareti_e_il_fondo_quotati():
     assert [q.valore for q in alto.centri_x] == [3, 36]
     assert [q.valore for q in alto.centri_y] == [4, 27]
     assert [q.valore for q in sezione.centri_y] == [5]
+
+
+# --- le sezioni passano dalle tasche
+
+
+def _coperchio():
+    """Come i coperchi di Tinkercad: una tasca con una sede dentro e due sedi altrove."""
+    return (cubo(0, 0, 0, 74, 46, 2.5) - cubo(10, 6, 2, 22, 19, 3) - cilindro(16, 12, 1, 3, 2.5)
+            - cilindro(60, 23, 1, 3, 1.5) - cilindro(65, 23, 1, 3, 1.5))
+
+
+def test_ogni_tasca_e_tagliata_da_una_sezione_che_ne_dice_la_profondita():
+    p = progetto(_coperchio())
+    tasche = {e.sigla: e.elemento for v in p.viste for e in v.elementi if not e.elemento.passante}
+    assert len(tasche) == 4
+    detti = {s: f.profondita for v in p.viste for f in v.fondi for s in f.sigle}
+    assert detti == pytest.approx({s: e.profondita for s, e in tasche.items()})
+    assert all(v.piano is not None for v in p.viste if v.fondi)
+
+
+def test_il_richiamo_della_profondita_tocca_il_fondo_della_tasca():
+    p = progetto(_coperchio())
+    for v in p.viste:
+        for f in v.fondi:
+            assert f.punto[1] == pytest.approx(2.5 - f.profondita if f.elemento.centro[2] > 2.4
+                                               else 2.0 - f.profondita, abs=1e-6)
+
+
+def test_tasche_uguali_non_moltiplicano_le_sezioni():
+    s = cubo(0, 0, 0, 80, 60, 8)
+    for i in range(4):
+        for j in range(3):
+            s -= cilindro(10 + 20 * i, 10 + 18 * j, 5, 9, 3)
+    p = progetto(s)
+    assert sum(v.piano is not None for v in p.viste) == 1
+    assert len([f for v in p.viste for f in v.fondi]) == 1
+
+
+def test_un_pezzo_senza_tasche_non_guadagna_sezioni():
+    p = progetto(cubo(0, 0, 0, 40, 30, 10) - cilindro(10, 12, -1, 11, 4))
+    assert all(v.piano is None for v in p.viste)

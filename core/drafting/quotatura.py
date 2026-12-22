@@ -50,6 +50,7 @@ class VistaInTavola:
 class Tavola:
     fogli: list[Foglio]
     viste: list[VistaInTavola]
+    nomi: list[str] = field(default_factory=list)         # dei pezzi, come sul foglio
 
 
 def scala_testo(s: float) -> str:
@@ -247,6 +248,8 @@ class _Blocco(Foglio):
         for c in sorted(self.v.curve, key=lambda c: c.raggio):
             testo = f"{c.quante}× {c.testo}" if c.quante > 1 else c.testo
             self._etichetta([testo], fisso=(c.punto * self.s, c.verso))
+        for f in self.v.fondi:
+            self._etichetta([f.testo], fisso=(f.punto * self.s, f.verso))
         for e in sorted(self.v.elementi, key=lambda e: np.ptp(e.contorno, axis=0).max()):
             misura = misura_elemento(e.elemento)
             lunghi = [f"{e.sigla}  {misura}"] if len(misura) <= 9 else []
@@ -584,6 +587,9 @@ def _note(g: Progetto, soprattutto=()) -> list:
         voci.append(f"{g.misure.minuti} spigoli più corti di 1 mm sono disegnati e non quotati.")
     if any(not v.disegno["nascosti"] and v.piano is None for v in g.viste) and len(g.viste) > 3:
         voci.append("Spigoli nascosti omessi dove le sezioni li mostrano.")
+    if g.solo_in_tabella:
+        voci.append("Di " + ("una tasca" if g.solo_in_tabella == 1 else f"{g.solo_in_tabella} tasche")
+                    + " la profondità è scritta solo in tabella, senza sezione.")
     out.append(_Note("NOTE", voci))
     return out
 
@@ -631,6 +637,54 @@ def _cartiglio(f: Foglio, dati: dict, pezzo: str, scala: str, n: int, tot: int) 
     f.testo(x1 - 2.0, c[1] - 0.9, "mm", 2.6, "end", 0.0, "spigolo")
 
 
+@dataclass
+class _Pagina:
+    """Una prova di impaginazione del primo foglio di un pezzo."""
+    s: float
+    trio: list
+    dove: list[tuple]
+    tabelle: tuple | None         # (x, y in alto, colonna intera)
+    sezioni: list[tuple]
+    iso: tuple | None
+
+
+def _sposta(b, x, y) -> tuple:
+    return b[0] + x, b[1] + y, b[2] + x, b[3] + y
+
+
+def _sovrapposti(a, b, aria=0.0) -> bool:
+    return a[0] < b[2] + aria and b[0] < a[2] + aria and a[1] < b[3] + aria and b[1] < a[3] + aria
+
+
+def _posto(w, h, occupati, preferenza, xs=(), aria=5.0) -> tuple | None:
+    """L'angolo in basso a sinistra di un posto libero w × h, il migliore per `preferenza`.
+
+    Si provano solo gli angoli buoni: a filo della cornice o di qualcosa già posato.
+    """
+    x0, y0, x1, y1 = CORNICE[0] + 3.0, CORNICE[1] + 3.0, CORNICE[2] - 2.0, CORNICE[3] - 1.0
+    X = [*xs, x0, x1 - w] + [v for o in occupati for v in (o[2] + aria, o[0] - aria - w)]
+    Y = [y0, y1 - h] + [v for o in occupati for v in (o[3] + aria, o[1] - aria - h)]
+    liberi = [(x, y) for x in X for y in Y
+              if x >= x0 - 1.0 and y >= y0 - 1.0 and x + w <= x1 + 1.0 and y + h <= y1 + 1e-6
+              and not any(_sovrapposti((x, y, x + w, y + h), o, aria - 1e-6) for o in occupati)]
+    return min(liberi, key=lambda p: preferenza(*p), default=None)
+
+
+#: La vista 3D più piccola che si legge, sul lato lungo.
+ISO_MIN = 45.0
+
+
+def _zona_iso(iso, occupati) -> tuple | None:
+    """Il posto libero più grande per la vista 3D, con le sue proporzioni."""
+    x0, y0, x1, y1 = iso["bbox"]
+    lungo = max(x1 - x0, y1 - y0)
+    for lato in np.arange(170.0, ISO_MIN - 1.0, -5.0):
+        w, h = (x1 - x0) * lato / lungo, (y1 - y0) * lato / lungo
+        if (p := _posto(w + 10.0, h + 6.0, occupati, lambda x, y: (-y, -x))) is not None:
+            return p[0] + 5.0, p[1] + 3.0, p[0] + 5.0 + w, p[1] + 3.0 + h
+    return None
+
+
 class _Compositore:
     def __init__(self, dati: dict):
         self.dati = dati
@@ -653,44 +707,94 @@ class _Compositore:
         trio, altre = g.viste[:3], g.viste[3:]
         blocchi = [*_tabelle(g), *_note(g, avvisi)]
         alte = sum(b.altezza() + 3.0 for b in blocchi)
-        spazio = CORNICE[3] - CORNICE[1] - CARTIGLIO_H - 6.0
-        posto = senza = None
+        prove: list[_Pagina] = []
         for s in SCALE:
+            # Un foglio solo vale una scala più piccola, non due.
+            if prove and s < prove[0].s / 2.6:
+                break
             if not _minimo(trio, s):
                 continue
-            if senza is None and (q := self._trio(trio, s, colonna=False)):
-                senza = (s, q)
-            if alte <= spazio and (posto := self._trio(trio, s, colonna=True)):
+            tre = [_blocco(v, s) for v in trio]
+            for colonna in (True, False):
+                if (p := self._pagina(tre, s, colonna, alte, altre, g.iso)) is not None:
+                    prove.append(p)
+            if any(p.tabelle and p.iso for p in prove):
                 break
-            # Un foglio solo vale una scala più piccola, non due.
-            if senza and (alte > spazio or s <= senza[0] / 2.6):
-                break
-        if posto is None and senza:
-            s, posto = senza
-        if posto is None:
+        if not prove:
             raise ValueError(f"il pezzo è troppo grande per il foglio alla scala {scala_testo(SCALE[-1])}")
-        blocchi_trio, colonna, dove = posto
-        f = self.nuovo(nome, scala_testo(s))
-        for b, (x, y) in zip(blocchi_trio, dove):
+        # Tutto su un foglio; poi la vista 3D; poi le tabelle; a parità, la scala più grande.
+        p = max(prove, key=lambda p: (bool(p.tabelle and p.iso), bool(p.tabelle), bool(p.iso),
+                                      p.s, bool(p.sezioni)))
+        f = self.nuovo(nome, scala_testo(p.s))
+        for b, (x, y) in [*zip(p.trio, p.dove), *p.sezioni]:
             self.posa(k, b, x, y)
-        if colonna:
-            self._colonna(f, blocchi, CORNICE[2] - COLONNA)
+        if p.tabelle:
+            self._colonna(f, blocchi, *p.tabelle)
             blocchi = []
-        zona = self._libera(blocchi_trio, dove, colonna)
-        if altre and self._accanto(k, altre, s, zona):
-            altre = []
-        elif min(zona[2] - zona[0], zona[3] - zona[1]) >= 30.0:
-            _assonometria(f, g.iso, (zona[0], zona[1], min(zona[2], zona[0] + 170.0), zona[3]))
-        if altre:
-            self._altre(k, nome, altre)
+        if p.iso:
+            _assonometria(f, g.iso, p.iso)
+        resta = None if p.iso else g.iso
+        if altre and not p.sezioni:
+            resta = self._altre(k, nome, altre, resta)
         self._foglio_tabelle(nome, blocchi)
+        if resta:                                  # la vista 3D non manca mai
+            x0, y0, x1, y1 = CORNICE
+            _assonometria(self.nuovo(nome, "-"), resta,
+                          (x0 + 40.0, y0 + CARTIGLIO_H + 20.0, x1 - 40.0, y1 - 20.0))
+
+    def _pagina(self, tre, s, colonna, alte, altre, iso) -> "_Pagina | None":
+        """Il primo foglio di un pezzo a quella scala: dove cadono viste, tabelle, sezioni, 3D.
+
+        Con `colonna` le tabelle hanno tutta la fascia di destra; senza, si mettono
+        dove le viste lasciano posto, e le viste possono essere più grandi.
+        """
+        x0, y0, x1, y1 = CORNICE
+        if colonna and alte > y1 - y0 - CARTIGLIO_H - 6.0:
+            return None
+        dove = self._trio(tre, colonna)
+        if dove is None:
+            return None
+        occupati = [_sposta(b.estensione, *d) for b, d in zip(tre, dove)]
+        if colonna:
+            occupati.append((x1 - COLONNA, y0, x1, y1))
+            tabelle = (x1 - COLONNA, y1 - 1.0, True)
+        else:
+            occupati.append((x1 - COLONNA, y0, x1, y0 + CARTIGLIO_H))
+            posto = _posto(COLONNA - 4.0, alte, occupati, lambda x, y: (-y, -x), xs=[x1 - COLONNA + 2.0])
+            tabelle = (posto[0] - 2.0, posto[1] + alte, False) if posto else None
+            if posto:
+                occupati.append((*posto, posto[0] + COLONNA - 4.0, posto[1] + alte))
+        # Le sezioni accanto alle viste, alla stessa scala, solo se ci stanno tutte.
+        sezioni, con = [], list(occupati)
+        for v in altre if self._accanto(altre, s) else ():
+            b = _blocco(v, s)
+            e = b.estensione
+            # Allineata alla vista che ha la stessa orizzontale, se si può.
+            sotto = next((d[0] + e[0] for t, d in zip(tre, dove) if t.v.u == v.u), None)
+            posto = _posto(e[2] - e[0], e[3] - e[1], con, lambda x, y: (x != sotto, -y, x),
+                           xs=[] if sotto is None else [sotto])
+            if posto is None:
+                sezioni, con = [], list(occupati)
+                break
+            sezioni.append((b, (posto[0] - e[0], posto[1] - e[1])))
+            con.append((*posto, posto[0] + e[2] - e[0], posto[1] + e[3] - e[1]))
+        zona = _zona_iso(iso, con)
+        if zona is None and sezioni:
+            sezioni, zona = [], _zona_iso(iso, occupati)
+        return _Pagina(s, tre, dove, tabelle, sezioni, zona)
+
+    @staticmethod
+    def _accanto(altre, s) -> bool:
+        """Le sezioni stanno accanto alle viste se su un foglio loro non sarebbero più grandi."""
+        if not all(_entra(v, s) for v in altre):
+            return False
+        return len(altre) <= 2 or not any(all(_entra(v, t) for v in altre) for t in SCALE if t > s)
 
     # -- le tre viste principali, in primo diedro
-    def _trio(self, trio, s, colonna):
-        fr, sx, al = (_blocco(v, s) for v in trio)
+    def _trio(self, tre, colonna) -> list[tuple] | None:
         x0, y0, x1, y1 = CORNICE
         x1 -= COLONNA if colonna else 0.0
-        F, L, T = fr.estensione, sx.estensione, al.estensione
+        F, L, T = (b.estensione for b in tre)
         # Vista da sinistra a destra della frontale, dall'alto sotto (primo diedro).
         dx = F[2] - L[0] + 6.0
         dy = F[1] - T[3] - 5.0
@@ -699,42 +803,20 @@ class _Compositore:
         w, h = largo[1] - largo[0], alto[1] - alto[0]
         if w > x1 - x0 - 6.0 or h > y1 - y0 - 6.0:
             return None
-        if not colonna and dx + L[2] - largo[0] > 0 and T[2] - largo[0] > x1 - COLONNA - x0 - 6.0 \
-                and h > y1 - y0 - CARTIGLIO_H - 8.0:
-            return None                                   # finirebbe sul cartiglio
-        gx, gy = min(14.0, (x1 - x0 - w) / 2), min(14.0, (y1 - y0 - h) / 2)
-        if colonna:
-            gx, gy = (x1 - x0 - w) / 2, (y1 - y0 - h) / 2
+        gx, gy = (x1 - x0 - w) / 2, (y1 - y0 - h) / 2
+        if not colonna:
+            gx, gy = min(14.0, gx), min(8.0, gy)
         ox = x0 + gx - largo[0]
         oy = y1 - gy - alto[1]
-        return (fr, sx, al), colonna, [(ox, oy), (ox + dx, oy), (ox, oy + dy)]
+        dove = [(ox, oy), (ox + dx, oy), (ox, oy + dy)]
+        cartiglio = (CORNICE[2] - COLONNA, y0, CORNICE[2], y0 + CARTIGLIO_H)
+        if any(_sovrapposti(_sposta(b.estensione, *d), cartiglio, 2.0) for b, d in zip(tre, dove)):
+            return None
+        return dove
 
-    def _libera(self, trio, dove, colonna) -> tuple:
-        """Il quadrante che le tre viste lasciano vuoto."""
-        _, L, T = (b.estensione for b in trio)
-        return (dove[2][0] + T[2] + 6.0, CORNICE[1] + (6.0 if colonna else CARTIGLIO_H + 6.0),
-                CORNICE[2] - (COLONNA if colonna else 0.0) - 6.0, dove[1][1] + L[1] - 6.0)
-
-    def _accanto(self, k, viste, s, zona) -> bool:
-        """Le viste in più nel quadrante vuoto, se ci stanno tutte alla stessa scala."""
-        if len(viste) > 2 or any(_misure_vista(v, s)[0] > zona[2] - zona[0] for v in viste):
-            return False
-        blocchi = [_blocco(v, s) for v in viste]
-        est = [b.estensione for b in blocchi]
-        h = sum(e[3] - e[1] for e in est)
-        aria = (zona[3] - zona[1] - h) / (len(viste) + 1)
-        if aria < 4.0 or max(e[2] - e[0] for e in est) > zona[2] - zona[0]:
-            return False
-        y = zona[3]
-        for b, e in zip(blocchi, est):
-            y -= min(aria, 16.0)
-            self.posa(k, b, (zona[0] + zona[2] - e[0] - e[2]) / 2, y - e[3])
-            y -= e[3] - e[1]
-        return True
-
-    def _colonna(self, f, blocchi, x) -> None:
-        y = CORNICE[3] - 1.0
-        f.linea(x, CORNICE[1], x, CORNICE[3], "sottile")
+    def _colonna(self, f, blocchi, x, y, intera) -> None:
+        if intera:
+            f.linea(x, CORNICE[1], x, CORNICE[3], "sottile")
         for b in blocchi:
             y = b.disegna(f, x + 2.0, y, COLONNA - 4.0) - 3.0
 
@@ -755,7 +837,8 @@ class _Compositore:
                         break
 
     # -- sezioni e viste in più
-    def _altre(self, k, nome, viste) -> None:
+    def _altre(self, k, nome, viste, iso=None):
+        """Restituisce la vista 3D se nemmeno qui ha trovato posto."""
         for s in SCALE:
             if not all(_entra(v, s) for v in viste):
                 continue
@@ -769,6 +852,20 @@ class _Compositore:
             self.nuovo(nome, scala_testo(s))
             for b, x, y in pagina:
                 self.posa(k, b, x, y)
+            occupati = [_sposta(b.estensione, x, y) for b, x, y in pagina]
+            occupati.append((CORNICE[2] - COLONNA, CORNICE[1], CORNICE[2], CORNICE[1] + CARTIGLIO_H))
+            if iso and (zona := _zona_iso(iso, occupati)):
+                _assonometria(self.fogli[-1], iso, zona)
+                iso = None
+        return iso
+
+    def davanti(self, altro: "_Compositore") -> None:
+        """Mette i fogli di `altro` prima dei propri."""
+        n = len(altro.fogli)
+        for v in self.viste:
+            v.foglio += n
+        self.fogli = altro.fogli + self.fogli
+        self.info = altro.info + self.info
 
     def chiudi(self) -> Tavola:
         for i, (f, (pezzo, scala)) in enumerate(zip(self.fogli, self.info), 1):
@@ -844,16 +941,24 @@ def _assonometria(f: Foglio, iso: dict, zona) -> None:
         f.polilinea(P.tolist(), "sottile")
 
 
-def _distinta(c: _Compositore, coppie, nomi) -> None:
+def _intervallo(fogli) -> str:
+    a, b = min(fogli) + 1, max(fogli) + 1
+    return str(a) if a == b else f"{a}–{b}"
+
+
+def _distinta(dati, coppie, nomi, dove) -> _Compositore:
+    """I fogli della distinta. `dove`: per ogni pezzo, in che fogli sta (testo)."""
+    c = _Compositore(dati)
     f = c.nuovo("Distinta", "-")
     x0, y0, x1, y1 = CORNICE
     righe = []
-    for (p, g), nome in zip(coppie, nomi):
+    for (p, g), nome, foglio in zip(coppie, nomi, dove):
         lati = p.topo.alto - p.topo.basso
         righe.append([nome, str(p.quantita), " × ".join(numero(v) for v in lati),
-                      numero(abs(p.topo.volume) / 1000.0), "" if not g.scoperti else "da verificare"])
+                      numero(abs(p.topo.volume) / 1000.0), foglio,
+                      "" if not g.scoperti else "da verificare"])
     tab = _Tabella("DISTINTA", [("Pezzo", "start"), ("Quantità", "end"), ("Ingombro X × Y × Z", "start"),
-                                ("Volume cm³", "end"), ("Stato", "start")], righe, 5.2)
+                                ("Volume cm³", "end"), ("Foglio", "end"), ("Stato", "start")], righe, 5.2)
     if not any(r[-1] for r in righe):
         tab = _Tabella("DISTINTA", tab.colonne[:-1], [r[:-1] for r in righe], 5.2)
     y = y1 - 4.0
@@ -867,21 +972,39 @@ def _distinta(c: _Compositore, coppie, nomi) -> None:
     for i in range(n):
         zx, zy = zona[0] + w * (i % colonne), zona[3] - h * (i // colonne + 1)
         _assonometria(f, coppie[i][1].iso, (zx + 6.0, zy + 11.0, zx + w - 6.0, zy + h - 4.0))
-        f.testo(zx + w / 2, zy + 4.0, nomi[i], 3.0, "middle", 0.0, "spigolo", True)
+        corpo = 3.0 * min(1.0, (w - 6.0) / max(larghezza_testo(nomi[i], 3.0, True), 1e-9))
+        f.testo(zx + w / 2, zy + 4.0, nomi[i], corpo, "middle", 0.0, "spigolo", True)
     if resto:
         c._foglio_tabelle("Distinta", [resto])
+    return c
+
+
+def nomi_dei_pezzi(coppie, scelti=()) -> list[str]:
+    """Il nome scritto da chi disegna; dove manca, il numero."""
+    unico = len(coppie) == 1 and coppie[0][0].quantita == 1
+    dati = [" ".join(str(n).split()) for n in scelti or ()]
+    dati += [""] * (len(coppie) - len(dati))
+    return [d or ("Pezzo unico" if unico else f"Pezzo {i}") for i, d in enumerate(dati[:len(coppie)], 1)]
 
 
 def componi(coppie, cartiglio: dict, avvisi: dict[int, list[str]] | None = None) -> Tavola:
     """I fogli di tutti i pezzi: `coppie` = [(Pezzo, Progetto)].
 
+    `cartiglio` porta le voci del riquadro e, sotto `pezzi`, i nomi dei pezzi in ordine.
     `avvisi` sono le voci in più da scrivere fra le cose da verificare, per pezzo.
     """
     c = _Compositore(cartiglio)
-    nomi = [f"Pezzo {i}" + (f" ({p.quantita} uguali)" if p.quantita > 1 else "")
-            for i, (p, _) in enumerate(coppie, 1)]
+    nomi = nomi_dei_pezzi(coppie, cartiglio.get("pezzi"))
+    estesi = [n + (f" ({p.quantita} uguali)" if p.quantita > 1 else "") for n, (p, _) in zip(nomi, coppie)]
+    dove = []
+    for i, ((_, g), nome) in enumerate(zip(coppie, estesi)):
+        primo = len(c.fogli)
+        c.pezzo(i, nome, g, (avvisi or {}).get(i, ()))
+        dove.append((primo, len(c.fogli) - 1))
     if len(coppie) > 1:
-        _distinta(c, coppie, nomi)
-    for i, ((p, g), nome) in enumerate(zip(coppie, nomi)):
-        c.pezzo(i, nome if len(coppie) > 1 or p.quantita > 1 else "Pezzo unico", g, (avvisi or {}).get(i, ()))
-    return c.chiudi()
+        # Quanti fogli prende la distinta non dipende dai numeri che ci si scrivono.
+        n = len(_distinta(cartiglio, coppie, estesi, ["888–888"] * len(coppie)).fogli)
+        c.davanti(_distinta(cartiglio, coppie, estesi, [_intervallo((a + n, b + n)) for a, b in dove]))
+    tavola = c.chiudi()
+    tavola.nomi = nomi
+    return tavola

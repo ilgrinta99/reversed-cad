@@ -95,3 +95,35 @@ def test_due_pezzi_si_controllano_ognuno_con_i_suoi_vertici():
     coppie = [(p, progetta(rileva(p.topo))) for p in pezzi(m)]
     assert len(coppie) == 2
     assert controlla(coppie, componi(coppie, {}))["motivi"] == []
+
+
+def test_una_profondita_sbagliata_in_sezione_si_scopre():
+    from tests.test_progetto import _coperchio
+    from core.drafting.controllo import _quote
+    from core.mesh.pezzi import Pezzo
+    from core.drafting.progetto import progetta
+    from core.drafting.quotatura import componi
+    from core.mesh.misure import rileva
+    from tests.solidi import topo_da
+    t = topo_da(_coperchio())
+    coppie = [(Pezzo(t, 1, 1, 0.0, ""), progetta(rileva(t)))]
+    tav = componi(coppie, {})
+    assert _quote(coppie, tav)["ok"]
+    f = next(f for v in tav.viste for f in v.vista.fondi)
+    f.profondita += 0.1
+    assert not _quote(coppie, tav)["ok"]
+
+
+def test_una_profondita_giusta_passa_anche_se_il_taglio_cade_sui_vertici():
+    """Un foro tondo tagliato sull'asse ha due vertici proprio sul piano."""
+    from core.drafting.controllo import controlla
+    from core.drafting.progetto import progetta
+    from core.drafting.quotatura import componi
+    from core.mesh.misure import rileva
+    from core.mesh.pezzi import Pezzo
+    from tests.solidi import cilindro, cubo, topo_da
+    t = topo_da(cubo(0, 0, 0, 40, 30, 20) - cilindro(20, 15, 8, 21, 4))
+    coppie = [(Pezzo(t, 1, 1, 0.0, ""), progetta(rileva(t)))]
+    esito = controlla(coppie, componi(coppie, {}))
+    assert [f.testo for v in coppie[0][1].viste for f in v.fondi] == ["F1 prof. 12"]
+    assert esito["motivi"] == []
