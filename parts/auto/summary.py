@@ -5,8 +5,8 @@ semiasse_x`, «feature non ricostruibili», «scostamento p90». Sono i nomi giu
 per chi il pezzo lo deve fabbricare, e restano dove sono. Ma sono anche il motivo
 per cui chi apre l'app per la prima volta non capisce se le cose sono andate bene.
 
-Questo modulo non calcola niente di nuovo: rilegge `analysis.json`,
-`recipe.json` e `deviation.json` e ne ricava tre frasi e qualche riga d'elenco.
+Questo modulo non calcola niente di nuovo: rilegge `controllo.json` per la tavola,
+`analysis.json`, `recipe.json` e `deviation.json` per la ricostruzione, e ne ricava tre frasi e qualche riga d'elenco.
 Se un file non c'è, la frase corrispondente non c'è — non si inventa uno stato.
 
 Sta in `parts/auto/` e non in `core/` perché legge la *ricetta*, che è il formato
@@ -20,7 +20,10 @@ import json
 from pathlib import Path
 from typing import Any
 
-from parts.auto import drawing
+from parts.auto.drawing import CONTROLLO_FILE
+
+#: Sotto questa distanza (mm) il centro di una feature è quello del foro in ricetta.
+TOLLERANZA_POSIZIONE = 1e-3
 
 #: Sotto questo scostamento mediano il modello ricalca la mesh: è la tolleranza
 #: di progetto sulle feature piane (docs/CONVENTIONS.md).
@@ -66,20 +69,72 @@ def _leggi(path: Path) -> dict[str, Any] | None:
 
 
 def _nel_modello(feature: dict, recipe: dict | None) -> bool:
-    """Stessa domanda che si fa la tavola: il solido porta questa feature?
+    """Il solido costruito porta davvero questa feature?
 
-    Duplicarne la risposta sarebbe il modo più sicuro di farle divergere — il
-    riepilogo direbbe «ricostruita» e il disegno «mancante» —, quindi la si chiede
-    a chi la sa dare. Qui si gestisce solo il caso in cui la ricetta non c'è
-    ancora: prima della build nessuna feature è nel modello, ma `buildable` dice
-    già quali ci finirebbero.
+    `buildable` dice se il repertorio *saprebbe* costruirla; non dice se è stata
+    costruita. Un'asola con la decisione «asole = fori» finisce nella ricetta pur
+    restando `buildable=False`, e un corpo escluso dalla decisione «corpi =
+    principale» non c'è pur essendo un prisma. Elencare fra le omesse una feature
+    che il solido contiene è la stessa bugia di tacerne una che non contiene, al
+    contrario: qui si guarda la ricetta.
     """
     if recipe is None:
         return bool(feature.get("buildable"))
-    return drawing._nel_modello(feature, recipe)
+    corpo = next((b for b in recipe.get("bodies", [])
+                  if b.get("name") == feature.get("body")), None)
+    if corpo is None:
+        return False                       # il corpo non è nel modello: niente lo è
+    kind = feature.get("kind")
+    if kind in ("prisma", "cavita"):
+        return kind != "cavita" or bool(corpo.get("cavity"))
+    if kind not in ("foro", "asola", "finestra", "cupola"):
+        return False                       # libera, sfera, cilindro, arco
+    p = feature.get("params", {})
+    try:
+        centro = [float(p[f"centro_{a}"]) for a in "xyz"]
+    except (KeyError, TypeError, ValueError):
+        return False
+    posti = ([c.get("centro", ()) for c in corpo.get("caps", [])] if kind == "cupola"
+             else [b.get("center", ()) for b in corpo.get("bores", [])])
+    return any(
+        all(abs(c - float(d)) <= TOLLERANZA_POSIZIONE for c, d in zip(centro, posto))
+        for posto in posti if len(posto) == 3
+    )
 
 
 def riassumi(run_dir: Path) -> dict[str, Any]:
+    """Il verdetto sulla tavola, e sotto `modello` quello sulla ricostruzione.
+
+    Sono due cose separate: la tavola è misurata sul file caricato e può essere
+    pronta anche se la ricostruzione parametrica ha lasciato fuori mezzo pezzo.
+    """
+    modello = riassumi_modello(run_dir)
+    controllo = _leggi(run_dir / CONTROLLO_FILE)
+    if controllo is None:
+        return {"stato": "da_disegnare", "frasi": [], "motivi": [], "pezzi": [], "prove": [],
+                "modello": modello}
+    pezzi, prove = controllo["pezzi"], controllo["prove"]
+    if len(pezzi) == 1:
+        p = pezzi[0]
+        prima = "Un pezzo" + (f" ripetuto {p['quantita']} volte" if p["quantita"] > 1 else "")
+        prima += ", " + " × ".join(_mm(v) for v in p["ingombro"]) + " mm."
+    else:
+        prima = f"{len(pezzi)} pezzi diversi, {sum(p['quantita'] for p in pezzi)} in tutto."
+    frasi = [prima]
+    if controllo["pronto"]:
+        peggio = f"{max((p['scarto_mm'] or 0.0 for p in prove), default=0.0):.3f}".replace(".", ",")
+        frasi.append(f"{sum(p['quanti'] for p in prove)} controlli superati: linee e quote "
+                     f"ricalcano il file, con uno scarto massimo di {peggio} mm.")
+    return {"stato": "pronto" if controllo["pronto"] else "da_verificare", "frasi": frasi,
+            "motivi": controllo["motivi"], "pezzi": pezzi, "prove": prove,
+            "fogli": controllo["fogli"], "modello": modello}
+
+
+def _mm(v: float) -> str:
+    return f"{v:.2f}".rstrip("0").rstrip(".").replace(".", ",")
+
+
+def riassumi_modello(run_dir: Path) -> dict[str, Any]:
     """Tre frasi e due elenchi: cosa c'è nel file, cosa è stato ricostruito, quanto somiglia."""
     analysis = _leggi(run_dir / "analysis.json")
     recipe = _leggi(run_dir / "recipe.json")
@@ -102,7 +157,7 @@ def riassumi(run_dir: Path) -> dict[str, Any]:
             "Li ho ricostruiti tutti." if not fuori else
             f"Ne ho ricostruiti {len(dentro)} su {len(features)}; "
             f"{_elenco(_conta(fuori))} {'resta' if len(fuori) == 1 else 'restano'} "
-            f"fuori dal modello, segnati sul disegno."
+            f"fuori dal modello."
         )
     if deviation is not None:
         frasi.append(_frase_scostamento(deviation))
@@ -123,7 +178,7 @@ def _elenco(conteggio: list[dict[str, Any]], massimo: int = 3) -> str:
     voci = [f"{c['quanti']} {c['nome']}" for c in conteggio[:massimo]]
     resto = len(conteggio) - massimo
     if resto > 0:
-        voci.append(f"altri {resto} tipi")
+        voci.append("un altro tipo" if resto == 1 else f"altri {resto} tipi")
     if len(voci) == 1:
         return voci[0]
     return ", ".join(voci[:-1]) + " e " + voci[-1]

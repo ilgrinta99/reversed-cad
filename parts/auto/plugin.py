@@ -23,18 +23,17 @@ from pathlib import Path
 import numpy as np
 
 from core.compare import deviation
-from core.drafting import tavola
 from core.freecad.runner import run_script
 from core.mesh.ambiguity import read as read_ambiguities
 from core.mesh.analysis import analyze
 from core.mesh.loader import load_mesh
-from core.mesh.sections import cross_section, polygon_area
+from core.mesh.pezzi import solidi
+from core.mesh.topologia import Topologia
 from core.plugin import RunContext, StepResult, registry
 from core.provenance import DecisionSet, Registry
 from parts.auto import drawing
 
 _HERE = Path(__file__).parent
-_CORE_DRAFTING = Path(__file__).resolve().parents[2] / "core" / "drafting"
 ANALYSIS_FILE = "analysis.json"
 RECIPE_FILE = "recipe.json"
 
@@ -48,6 +47,8 @@ class AutoPart:
         "deciso prima."
     )
     wired = True
+    #: La tavola si misura sulla mesh: non usa il registro né le decisioni.
+    tavola_dal_registro = False
 
     # -- dichiarazioni -----------------------------------------------------
 
@@ -115,71 +116,32 @@ class AutoPart:
         )
 
     def draw(self, ctx: RunContext, registry_: Registry) -> StepResult:
-        """Tavola quotata completa: viste ortogonali, sezioni, assonometria, registro.
-
-        La geometria delle viste è proiettata da FreeCAD (`TechDraw.project`, HLR
-        esatto sui B-rep) e attraversa il confine come JSON di spigoli 2D;
-        l'impaginazione, la quotatura e i tre formati di uscita sono Python puro in
-        `core/drafting/`. È il motivo per cui la tavola si può ricomporre senza
-        rifare la proiezione, e per cui il compositore è provabile senza FreeCAD.
-
-        Sulle viste ortogonali di ogni corpo viene ricalcato il profilo vero della
-        mesh, sezionata a metà: è quello che permette di vedere a colpo d'occhio
-        quanto il prisma ricostruito somiglia al pezzo.
-        """
-        recipe = json.loads((ctx.run_dir / RECIPE_FILE).read_text()) \
-            if (ctx.run_dir / RECIPE_FILE).is_file() else self._recipe(ctx, registry_)
-        analysis = json.loads((ctx.run_dir / ANALYSIS_FILE).read_text())
-
-        proiezioni = self._proietta(ctx, recipe)
-        fogli = drawing.fogli(
-            recipe, analysis, registry_, proiezioni,
-            sorgente=recipe.get("source", ctx.mesh_path.name),
-            contorni=_contorni_mesh(ctx.mesh_path, recipe),
-            omessi=_contorni_omessi(ctx.mesh_path, analysis, recipe),
-            decisioni=self._decisioni_prese(ctx),
-            scostamento=_scostamento(ctx.run_dir),
-        )
-        artefatti = tavola.componi(fogli, proiezioni, ctx.run_dir, "drawing",
-                                   titolo_pdf="Modello ricostruito dalla mesh")
-        ctx.log(f"tavola: {len(fogli)} fogli A3, {len(proiezioni)} viste proiettate, "
-                f"PDF + DXF + {sum(1 for k in artefatti if k.startswith('svg'))} SVG")
+        """La tavola quotata, dalla mesh e basta. Vedi `parts/auto/drawing.py`."""
+        artefatti, esito = drawing.disegna(
+            ctx.mesh_path, ctx.run_dir, drawing.cartiglio(ctx.run_dir, ctx.mesh_path.name),
+            ctx.log)
         return StepResult(
             artifacts=artefatti,
-            metrics={"fogli": len(fogli), "viste": len(proiezioni),
-                     "corpi": len(recipe["bodies"])},
+            metrics={"fogli": esito["fogli"], "pezzi": len(esito["pezzi"]),
+                     "pronto": esito["pronto"]},
+            notes=esito["motivi"],
         )
 
-    def _proietta(self, ctx: RunContext, recipe: dict) -> dict:
-        """Chiede a FreeCAD la proiezione di ogni vista e rilegge il JSON.
-
-        I solidi sono quelli scritti dalla build: la tavola descrive il modello
-        costruito, non la ricetta che lo ha generato. Se mancano, lo step di build
-        non è passato di qui, e disegnare una tavola sarebbe un falso.
-        """
-        shapes = {"assieme": ctx.run_dir / "model.step"}
-        for body in recipe["bodies"]:
-            shapes[body["key"]] = ctx.run_dir / f"{drawing.sanitize(body['name'])}.step"
-        mancanti = [str(p.name) for p in shapes.values() if not p.is_file()]
-        if mancanti:
-            raise FileNotFoundError(
-                "la tavola si disegna sul solido costruito, e questi file non ci sono: "
-                f"{', '.join(mancanti)}. Eseguire prima lo step «build»."
-            )
-
-        spec = ctx.artifact("views.json")
-        spec.write_text(json.dumps(
-            {"shapes": {k: str(v) for k, v in shapes.items()},
-             "views": drawing.viste_richieste(recipe)}, indent=2))
-        fuori = ctx.run_dir / "projection.json"
-        run_script(_CORE_DRAFTING / "project_script.py", [str(spec), str(fuori)],
-                   timeout_s=ctx.timeout_s, on_line=ctx.log)
-        return json.loads(fuori.read_text())["views"]
-
-    def _decisioni_prese(self, ctx: RunContext) -> list[dict]:
-        if ctx.decisions is None:
-            return []
-        return [{"id": d.id, "chosen": d.chosen} for d in ctx.decisions]
+    def step(self, ctx: RunContext, registry_: Registry) -> StepResult:
+        """Il modello caricato in STEP, senza ricostruirlo. Vedi `step_script.py`."""
+        trovati = solidi(load_mesh(ctx.mesh_path))
+        if not trovati or not all(t.chiusa and t.volume > 0 for t, _, _ in trovati):
+            raise ValueError("Il modello 3D non è un solido chiuso: lo STEP non si può scrivere.")
+        dati, fuori = ctx.artifact("solidi.json"), ctx.artifact("pezzo.step")
+        esito = ctx.artifact("step.json")
+        dati.write_text(json.dumps({"solidi": [_gusci(t) for t, _, _ in trovati]}))
+        fuori.unlink(missing_ok=True)
+        try:
+            run_script(_HERE / "step_script.py", [str(dati), str(fuori), str(esito)],
+                       timeout_s=ctx.timeout_s, on_line=ctx.log)
+        finally:
+            dati.unlink(missing_ok=True)
+        return StepResult(artifacts={"step": fuori}, metrics=json.loads(esito.read_text()))
 
     def compare(self, ctx: RunContext, model_path: Path) -> StepResult:
         """Distanza fra i punti della mesh e la superficie del solido costruito.
@@ -500,172 +462,14 @@ def _distance_to_cap(points: np.ndarray, cap: dict) -> np.ndarray:
     return np.where(t <= 1.0, distance, np.inf)
 
 
-#: Vista -> (asse tagliato, assi che restano). Gli assi residui di `cross_section`
-#: escono già nell'ordine della vista: sezione su Z ⇒ (X, Y) ⇒ pianta.
-_PIANI = {"pianta": (2, (0, 1)), "prospetto": (1, (0, 2)), "laterale": (0, (1, 2))}
-
-
-def _contorni_omessi(mesh_path: Path, analysis: dict,
-                     recipe: dict) -> dict[str, list[dict[str, list]]]:
-    """Il contorno vero di ogni superficie misurata che il modello non porta.
-
-    La tavola dichiara queste assenze con l'ingombro — un rettangolo viola. Ma la
-    mesh quel contorno ce l'ha: il bordo della patch. Disegnarlo al posto del
-    rettangolo è la differenza fra «qui manca qualcosa, grande così» e *qui manca
-    questa forma*, ed è l'unica cosa che permette a chi legge di riconoscere nella
-    tavola la costruzione che ha in mano.
-
-    L'ordine è quello di `drawing.omesse_del_corpo`: stessa selezione, stesso
-    ordinamento per area. La tavola non ha bisogno di sapere *quale* patch è.
-    """
-    from core.mesh.patches import segment
-
-    try:
-        mesh = load_mesh(mesh_path)
-        corpi = segment(mesh, min_area=0.05)
-    except (OSError, ValueError):
-        return {}
-
-    u_viste = {nome: (np.asarray(u, dtype=float), np.asarray(w, dtype=float))
-               for nome, (u, w) in drawing.DIREZIONI.items()}
-
-    fuori: dict[str, list] = {}
-    for indice, body in enumerate(recipe["bodies"]):
-        if indice >= len(corpi):
-            break
-        omesse = sorted(
-            [f for f in analysis.get("features", [])
-             if f.get("body") == body["name"] and f.get("kind") in drawing.KIND_OMESSE],
-            key=lambda f: -float(f.get("params", {}).get("area", 0.0)))
-        per_feature = []
-        for feature in omesse:
-            patch = _patch_dalla_bbox(corpi[indice].patches, feature.get("params", {}))
-            anelli = _contorni_patch(mesh, patch) if patch is not None else []
-            viste: dict[str, list] = {}
-            for nome, (u, w) in u_viste.items():
-                pezzi = [[[float(q @ u), float(q @ w)] for q in anello]
-                         for anello in anelli]
-                if pezzi:
-                    viste[nome] = pezzi
-            per_feature.append(viste)
-        if per_feature:
-            fuori[body["key"]] = per_feature
-    return fuori
-
-
-def _patch_dalla_bbox(patches, params: dict):
-    """La patch il cui ingombro è quello dichiarato dalla feature omessa.
-
-    L'ingombro è la chiave: è l'unica cosa che il registro porta della superficie,
-    ed è esatta — è misurata sulla patch stessa.
-    """
-    try:
-        low = np.asarray([float(params[f"origine_{a}"]) for a in "xyz"])
-        high = low + np.asarray([float(params[f"d{a}"]) for a in "xyz"])
-    except (KeyError, TypeError, ValueError):
-        return None
-    for patch in patches:
-        if (np.abs(patch.bbox_min - low) <= 1e-3).all() and \
-                (np.abs(patch.bbox_max - high) <= 1e-3).all():
-            return patch
-    return None
-
-
-def _contorni_patch(mesh, patch) -> list[np.ndarray]:
-    """Gli anelli di bordo di una patch: i suoi spigoli veri, non il rettangolo."""
-    facce = mesh.faces[patch.faces]
-    lati = np.sort(np.concatenate([facce[:, [0, 1]], facce[:, [1, 2]],
-                                   facce[:, [2, 0]]]), axis=1)
-    unici, conteggi = np.unique(lati, axis=0, return_counts=True)
-    bordo = unici[conteggi == 1]
-    if len(bordo) == 0:
-        return []
-
-    adiacenza: dict[int, list[int]] = {}
-    for a, b in bordo:
-        adiacenza.setdefault(int(a), []).append(int(b))
-        adiacenza.setdefault(int(b), []).append(int(a))
-
-    visti: set[int] = set()
-    anelli: list[np.ndarray] = []
-    for partenza in adiacenza:
-        if partenza in visti:
-            continue
-        anello = [partenza]
-        visti.add(partenza)
-        corrente = partenza
-        while True:
-            prossimi = [v for v in adiacenza.get(corrente, []) if v not in visti]
-            if not prossimi:
-                break
-            corrente = min(prossimi)
-            visti.add(corrente)
-            anello.append(corrente)
-        if len(anello) >= 3:
-            anelli.append(_semplifica(mesh.vertices[np.asarray(anello)]))
-    return anelli
-
-
-def _semplifica(punti: np.ndarray, tol: float = 0.01) -> np.ndarray:
-    """Toglie i punti che stanno sulla retta fra i vicini: la tassellazione non è geometria."""
-    if len(punti) < 3:
-        return punti
-    fuori = [punti[0]]
-    for i in range(1, len(punti) - 1):
-        a, b = fuori[-1], punti[i + 1]
-        ab = b - a
-        lunghezza = float(np.linalg.norm(ab))
-        if lunghezza < 1e-9:
-            continue
-        distanza = float(np.linalg.norm(np.cross(punti[i] - a, ab)) / lunghezza)
-        if distanza > tol:
-            fuori.append(punti[i])
-    fuori.append(punti[-1])
-    return np.asarray(fuori)
-
-
-def _contorni_mesh(mesh_path: Path, recipe: dict) -> dict[str, dict[str, list]]:
-    """Profilo reale di ogni corpo nelle tre viste, sezionando la mesh a metà.
-
-    Serve la mesh intera perché la sezione taglia i triangoli: il contorno del
-    corpo è quello con l'area più grande fra quelli che il piano produce dentro il
-    suo ingombro. È geometria di confronto, non del modello: sulla tavola ha uno
-    stile e un layer suoi.
-    """
-    try:
-        mesh = load_mesh(mesh_path)
-    except (OSError, ValueError):
-        return {}
-    fuori: dict[str, dict[str, list]] = {}
-    for body in recipe["bodies"]:
-        origin = np.asarray([float(v) for v in body["origin"]])
-        size = np.asarray([float(v) for v in body["size"]])
-        per_vista: dict[str, list] = {}
-        for nome, (asse, residui) in _PIANI.items():
-            contours = cross_section(mesh.vertices, mesh.faces, asse,
-                                     origin[asse] + size[asse] / 2.0)
-            lo = origin[list(residui)] - 1e-6
-            hi = origin[list(residui)] + size[list(residui)] + 1e-6
-            dentro = [c for c in contours
-                      if (c.min(axis=0) >= lo).all() and (c.max(axis=0) <= hi).all()]
-            if dentro:
-                per_vista[nome] = [[float(a), float(b)]
-                                   for a, b in max(dentro, key=polygon_area)]
-        if per_vista:
-            fuori[body["key"]] = per_vista
-    return fuori
-
-
-def _scostamento(run_dir: Path) -> dict | None:
-    """Statistica del confronto, se il run l'ha già prodotta. Non si ricalcola qui."""
-    path = run_dir / "deviation.json"
-    if not path.is_file():
-        return None
-    try:
-        stats = json.loads(path.read_text()).get("stats")
-    except (OSError, ValueError):
-        return None
-    return {k: float(v) for k, v in stats.items()} if isinstance(stats, dict) else None
+def _gusci(t: Topologia) -> dict:
+    """Le superfici chiuse di un solido: quelle rivolte in dentro sono camere."""
+    pieni, camere = [], []
+    for k in np.unique(t.corpo):
+        F = t.F[t.corpo == k]
+        a, b, c = (t.V[F[:, i]] - t.V[F[0, 0]] for i in range(3))
+        (pieni if np.einsum("ij,ij->", a, np.cross(b, c)) > 0 else camere).append(F.tolist())
+    return {"V": t.V.tolist(), "pieni": pieni, "camere": camere, "volume": float(t.volume)}
 
 
 plugin = registry.register(AutoPart())

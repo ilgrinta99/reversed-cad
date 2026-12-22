@@ -1,18 +1,10 @@
-"""Motore di disegno: dalla geometria proiettata ai file di tavola.
+"""Motore di disegno: dalle misure della mesh ai file di tavola.
 
-Tre pezzi, e il confine fra loro conta:
-
+- `vista.py` — viste, sezioni e linee nascoste proiettate dalla mesh.
+- `progetto.py` — quale misura va in quale vista.
+- `quotatura.py` — impaginazione: quote, sigle, tabelle, cartiglio.
+- `controllo.py` — la tavola finita riportata sulla mesh: è lui a dire «pronta».
 - `sheet.py` — le primitive e i tre backend (SVG, PDF, DXF). Nessuna dipendenza.
-- `layout.py` — cornice, cartiglio, scale normalizzate, disposizione delle viste.
-- `patterns.py` — riconoscimento di pattern di fori (cerchio, passo) per quotare
-  N fori uguali una volta sola. Pura geometria, nessun pezzo, nessuna dipendenza.
-- `tavola.py` — il compositore: una specifica dichiarativa diventa fogli.
-- `hlr.py` + `project_script.py` — l'unico punto che tocca FreeCAD, per la
-  proiezione con rimozione delle linee nascoste. Girano dentro FreeCAD e passano
-  il risultato come JSON, così tutto il resto resta eseguibile ovunque.
-
-`hlr` non si importa da qui: importarlo fuori da FreeCAD fallirebbe, e questo
-package deve restare importabile dal backend web.
+- `layout.py`, `hlr.py` — usati dalla tavola cablata del TAISER (`cad/make_drawing.py`);
+  `hlr` importa FreeCAD, quindi non si importa da qui.
 """
-
-from core.drafting import layout, patterns, sheet, tavola  # noqa: F401

@@ -2,7 +2,8 @@
 
 Ogni step: carica il run, chiama il plugin del pezzo, salva quel che è cambiato.
 Il cancello sulle quote (`registry.values()`) sta dentro `build` e `draw`, dove
-serve — non è aggirabile passando da un altro endpoint.
+serve — non è aggirabile passando da un altro endpoint. Fa eccezione la tavola che si
+misura direttamente sulla mesh: non legge il registro, quindi non ne ha uno da superare.
 """
 
 from __future__ import annotations
@@ -107,12 +108,26 @@ def submit_draw(run_id: str) -> Job:
     def work(log: Logger) -> dict[str, Any]:
         run = get_run(run_id)
         plugin = part_registry.get(run.part_id)
-        run.registry.assert_buildable()
+        # Chi disegna dal registro passa dal cancello; chi disegna dalla mesh non usa
+        # nessun valore del registro, e non ha niente da farsi approvare.
+        if getattr(plugin, "tavola_dal_registro", True):
+            run.registry.assert_buildable()
         result = plugin.draw(_context(run, log), run.registry)
         save_run(run)
         return _relative(result, run)
 
     return queue.submit(run_id, "draw", work)
+
+
+def submit_step(run_id: str) -> Job:
+    def work(log: Logger) -> dict[str, Any]:
+        run = get_run(run_id)
+        plugin = part_registry.get(run.part_id)
+        if not hasattr(plugin, "step"):
+            raise ValueError("questo pezzo esporta lo STEP con la build")
+        return _relative(plugin.step(_context(run, log), run.registry), run)
+
+    return queue.submit(run_id, "step", work)
 
 
 def submit_compare(run_id: str, model_name: str = "model.stl") -> Job:
@@ -134,5 +149,6 @@ SUBMITTERS: dict[str, Callable[[str], Job]] = {
     "analyze": submit_analyze,
     "build": submit_build,
     "draw": submit_draw,
+    "step": submit_step,
     "compare": submit_compare,
 }

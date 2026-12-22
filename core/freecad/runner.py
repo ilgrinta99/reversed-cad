@@ -81,11 +81,14 @@ def _ambiente() -> dict[str, str]:
 _INTESTAZIONI = ("Running: ", "[FreeCAD Console mode", ">>>",
                  'Error: Failed to open library "/Library/Frameworks/3Dconnexion')
 _VARIABILE = re.compile(r"[A-Z_][A-Za-z0-9_]*=")
+#: L'avanzamento a schermo: migliaia di «(37 %)» che seppellirebbero l'errore vero.
+_AVANZAMENTO = re.compile(r"[\s\x08]*(\(\s*\d+ %\)[\s\x08]*|create mesh structure\.*\s*)?$")
 
 
 def _del_launcher(riga: str) -> bool:
-    """Righe che stampa FreeCAD all'avvio, non lo script: rumore, non log."""
-    return riga.startswith(_INTESTAZIONI) or bool(_VARIABILE.match(riga))
+    """Righe che stampa FreeCAD di suo, non lo script: rumore, non log."""
+    return riga.startswith(_INTESTAZIONI) or bool(_VARIABILE.match(riga)
+                                                 or _AVANZAMENTO.match(riga))
 
 
 class FreeCADNotFound(RuntimeError):

@@ -9,10 +9,10 @@ questo modulo gira sotto qualunque interprete, ed e' il motivo per cui la tavola
 si puo' comporre fuori dal processo FreeCAD che ha proiettato la geometria.
 
 Sta in `core/` perche' non contiene un solo numero di un pezzo: quello che si
-disegna lo decide chi chiama (`core/drafting/tavola.py` e i plugin di `parts/`).
+disegna lo decide chi chiama (`core/drafting/quotatura.py` e i plugin di `parts/`).
 Era `cad/draft2d.py`, che ora e' un guscio che reimporta da qui.
 """
-import math, zlib
+import math, re, zlib
 
 # ------------------------------------------------------------------ stili
 # (colore RGB, spessore mm, pattern tratteggio in mm, layer DXF, colore DXF)
@@ -406,7 +406,7 @@ def scrivi_pdf(fogli, path, titolo='Disegno'):
     objs[pages_id - 1] = (b'<< /Type /Pages /Count %d /Kids [%s] >>'
                           % (n_pag, b' '.join(b'%d 0 R' % k for k in kids)))
     cat = add(b'<< /Type /Catalog /Pages %d 0 R >>' % pages_id)
-    info = add(_cp1252('<< /Title (%s) /Producer (core.drafting) >>' % titolo))
+    info = add(_cp1252('<< /Title (%s) /Producer (core.drafting) >>' % re.sub(r'([\\()])', r'\\\1', titolo)))
 
     buf = bytearray(b'%PDF-1.4\n%\xe2\xe3\xcf\xd3\n')
     offs = []

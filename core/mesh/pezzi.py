@@ -36,15 +36,10 @@ class Pezzo:
 
 def pezzi(mesh: Mesh) -> list[Pezzo]:
     """I pezzi, dal più grande, con i ripetuti contati una volta."""
-    t = Topologia.da_mesh(mesh)
-    gruppo = _gruppo_per_faccia(mesh, t)
-    corpi = [np.nonzero(t.corpo == k)[0] for k in range(int(t.corpo.max()) + 1)] if len(t.F) else []
-    insiemi = _unisci(t, corpi, gruppo)
     out: list[Pezzo] = []
-    for facce, quanti in insiemi:
-        topo, gradi = _raddrizza(_solido(t, facce))
+    for topo, quanti, nome in solidi(mesh):
+        topo, gradi = _raddrizza(topo)
         topo = topo.trasformata(np.eye(3), -topo.basso)
-        nome = mesh.group_names[gruppo[facce[0]]] if mesh.group_names and gruppo[facce[0]] >= 0 else ""
         for i, p in enumerate(out):
             if p.corpi == quanti and _uguali(p.topo, topo):
                 out[i] = Pezzo(p.topo, p.quantita + 1, p.corpi, p.rotazione_z, p.gruppo)
@@ -52,6 +47,18 @@ def pezzi(mesh: Mesh) -> list[Pezzo]:
         else:
             out.append(Pezzo(topo, 1, quanti, gradi, nome))
     return sorted(out, key=lambda p: -float(np.prod(p.topo.alto - p.topo.basso)))
+
+
+def solidi(mesh: Mesh) -> list[tuple[Topologia, int, str]]:
+    """I solidi del file dove il file li mette: (solido, corpi che lo formano, nome)."""
+    t = Topologia.da_mesh(mesh)
+    if not len(t.F):
+        return []
+    gruppo = _gruppo_per_faccia(mesh, t)
+    corpi = [np.nonzero(t.corpo == k)[0] for k in range(int(t.corpo.max()) + 1)]
+    return [(_solido(t, facce), quanti,
+             mesh.group_names[gruppo[facce[0]]] if mesh.group_names and gruppo[facce[0]] >= 0 else "")
+            for facce, quanti in _unisci(t, corpi, gruppo)]
 
 
 def _gruppo_per_faccia(mesh: Mesh, t: Topologia) -> np.ndarray:

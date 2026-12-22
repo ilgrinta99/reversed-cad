@@ -110,47 +110,98 @@ def test_analisi_senza_freecad(client, run):
     assert any(f["kind"] == "prisma" for f in analysis["features"])
 
 
-def test_la_tavola_vuole_il_solido_costruito(client, box_obj):
-    """Disegnare prima di costruire produrrebbe una tavola di niente.
+def disegna(client, run) -> dict:
+    job = wait_job(client, client.post(f"/api/runs/{run['id']}/jobs/draw").json()["id"])
+    assert job["state"] == "succeeded", job["error"]
+    return job["result"]
 
-    La tavola descrive il modello che è stato costruito, non la ricetta che lo
-    genererebbe: senza gli STEP della build non c'è geometria da proiettare, e
-    lo step si ferma dicendolo invece di disegnare un ingombro a memoria.
-    """
+
+def test_dal_file_alla_tavola_senza_altri_passaggi(client, box_obj):
+    """Caricare e disegnare: niente analisi, niente domande, niente FreeCAD."""
     run = create(client, box_obj)
-    wait_job(client, client.post(f"/api/runs/{run['id']}/jobs/analyze").json()["id"])
+    esito = disegna(client, run)
+    assert esito["metrics"]["fogli"] == 1 and esito["metrics"]["pronto"] is True
+
+    artifacts = {a["path"] for a in client.get(f"/api/runs/{run['id']}/artifacts").json()}
+    assert {"drawing.pdf", "drawing.dxf", "drawing_p1.svg", "controllo.json",
+            "pezzo.stl"} <= artifacts
+    svg = client.get(f"/api/runs/{run['id']}/artifacts/drawing_p1.svg").text
+    for misura in ("40", "25", "12"):
+        assert f">{misura}</text>" in svg
+
+    riepilogo = client.get(f"/api/runs/{run['id']}/summary").json()
+    assert riepilogo["stato"] == "pronto" and riepilogo["motivi"] == []
+
+
+def test_il_cartiglio_si_compila_e_finisce_sul_foglio(client, box_obj):
+    run = create(client, box_obj)
+    vuoto = client.get(f"/api/runs/{run['id']}/cartiglio").json()
+    assert vuoto["titolo"] == "box" and vuoto["materiale"] == ""
+    scritto = client.put(f"/api/runs/{run['id']}/cartiglio",
+                         json={"titolo": "Staffa <A>", "materiale": "PLA", "tolleranza": "±0,2",
+                               "autore": "Officina"})
+    assert scritto.status_code == 200, scritto.text
+    disegna(client, run)
+    svg = client.get(f"/api/runs/{run['id']}/artifacts/drawing_p1.svg").text
+    for voce in ("Staffa &lt;A", "PLA", "±0,2", "Officina"):
+        assert voce in svg
+
+
+def test_i_fogli_vecchi_non_restano_dopo_un_ridisegno(client, box_obj):
+    from webapp.backend.app.storage.runs import get_run
+    run = create(client, box_obj)
+    vecchio = get_run(run["id"]).dir / "drawing_p7.svg"
+    vecchio.write_text("<svg/>")
+    disegna(client, run)
+    assert not vecchio.exists()
+
+
+def test_una_mesh_bucata_si_disegna_ma_non_e_pronta(client, tmp_path, box_obj):
+    bucata = tmp_path / "bucata.obj"
+    bucata.write_text("\n".join(box_obj.read_text().splitlines()[:-1]) + "\n")
+    run = create(client, bucata)
+    disegna(client, run)
+    r = client.get(f"/api/runs/{run['id']}/summary").json()
+    assert r["stato"] == "da_verificare"
+    assert any("buchi" in m for m in r["motivi"])
+    svg = client.get(f"/api/runs/{run['id']}/artifacts/drawing_p1.svg").text
+    assert "DA VERIFICARE" in svg
+
+
+def test_un_file_che_non_e_un_modello_lo_dice_in_chiaro(client, tmp_path):
+    vuoto = tmp_path / "vuoto.obj"
+    vuoto.write_text("# niente\n")
+    run = create(client, vuoto)
     job = wait_job(client, client.post(f"/api/runs/{run['id']}/jobs/draw").json()["id"])
     assert job["state"] == "failed"
-    assert "model.step" in job["error"]
-    assert "build" in job["error"]
+    assert "vuoto.obj" in job["error"] and "nessun vertice" in job["error"]
+    assert "/input/" not in job["error"]          # il percorso del server non interessa a nessuno
 
 
 @needs_freecad
-def test_tavola_completa_dopo_la_build(client, box_obj):
-    """La tavola è una tavola: cornice, cartiglio, viste quotate, assonometria."""
+def test_lo_step_ricalca_la_mesh(client, box_obj):
     run = create(client, box_obj)
-    wait_job(client, client.post(f"/api/runs/{run['id']}/jobs/analyze").json()["id"])
-    job = wait_job(client, client.post(f"/api/runs/{run['id']}/jobs/build").json()["id"])
+    job = wait_job(client, client.post(f"/api/runs/{run['id']}/jobs/step").json()["id"])
     assert job["state"] == "succeeded", job["error"]
-    job = wait_job(client, client.post(f"/api/runs/{run['id']}/jobs/draw").json()["id"])
+    m = job["result"]["metrics"]
+    assert m["solidi"] == 1 and m["scarto_volume"] < 1e-6
+    testo = client.get(f"/api/runs/{run['id']}/artifacts/pezzo.step").text
+    assert testo.startswith("ISO-10303-21") and "MANIFOLD_SOLID_BREP" in testo
+
+
+@needs_freecad
+def test_lo_step_tiene_camere_interne_e_parti_accostate(client, tmp_path):
+    """Una camera chiusa si toglie, due parti che si toccano restano tutte e due."""
+    from tests.solidi import cubo, topo_da
+    t = topo_da((cubo(0, 0, 0, 20, 20, 20) - cubo(5, 5, 5, 15, 15, 15)) + cubo(40, 0, 0, 50, 10, 10))
+    f = tmp_path / "camera.obj"
+    f.write_text("\n".join([*("v %r %r %r" % tuple(map(float, v)) for v in t.V),
+                            *("f %d %d %d" % tuple(k + 1 for k in q) for q in t.F)]) + "\n")
+    run = create(client, f)
+    job = wait_job(client, client.post(f"/api/runs/{run['id']}/jobs/step").json()["id"])
     assert job["state"] == "succeeded", job["error"]
-
-    # Un foglio d'assieme, uno per corpo, uno di registro: mai meno di tre.
-    assert job["result"]["metrics"]["fogli"] >= 3
-    artifacts = {a["path"] for a in client.get(f"/api/runs/{run['id']}/artifacts").json()}
-    assert {"drawing.pdf", "drawing.dxf", "drawing_p1.svg"} <= artifacts
-
-    svg = client.get(f"/api/runs/{run['id']}/artifacts/drawing_p1.svg").text
-    assert svg.startswith("<svg")
-    assert "ASSONOMETRIA ISOMETRICA" in svg
-    assert "PIANTA" in svg and "PROSPETTO FRONTALE" in svg
-    assert "MODELLO RICOSTRUITO DALLA MESH" in svg          # cartiglio
-
-    # Le quote della tavola sono quelle del registro, e il registro è in tavola.
-    fogli = sorted(p for p in artifacts if p.startswith("drawing_p"))
-    registro = client.get(f"/api/runs/{run['id']}/artifacts/{fogli[-1]}").text
-    assert "REGISTRO DELLE QUOTE" in registro
-    assert "c1_ingombro_x" in registro
+    assert job["result"]["metrics"]["solidi"] == 2
+    assert job["result"]["metrics"]["scarto_volume"] < 1e-6
 
 
 def test_la_decisione_fermati_blocca_la_ricetta(client, tmp_path_factory):
@@ -167,25 +218,21 @@ def test_la_decisione_fermati_blocca_la_ricetta(client, tmp_path_factory):
                 json={"option_id": "fermati",
                       "rationale": "la cupola non è approssimabile con un prisma"})
 
-    job = wait_job(client, client.post(f"/api/runs/{run['id']}/jobs/draw").json()["id"])
+    job = wait_job(client, client.post(f"/api/runs/{run['id']}/jobs/build").json()["id"])
     assert job["state"] == "failed"
     assert "superfici_libere" in job["error"]
 
 
 def test_il_riepilogo_racconta_il_run_in_italiano(client, box_obj: Path):
-    """L'endpoint che regge la lettura normale della pagina.
-
-    Prima dell'analisi non racconta niente — inventare uno stato sarebbe la cosa
-    peggiore —; dopo, dice cos'ha trovato con parole che non presuppongono di
-    sapere cos'è un paraboloide.
-    """
+    """Prima della tavola non racconta niente: inventare uno stato sarebbe peggio."""
     run = create(client, box_obj)      # un run suo: la fixture di modulo è già analizzata
     prima = client.get(f"/api/runs/{run['id']}/summary").json()
-    assert prima["stato"] == "da_analizzare"
+    assert prima["stato"] == "da_disegnare"
     assert prima["frasi"] == []
+    assert prima["modello"]["stato"] == "da_analizzare"
 
     wait_job(client, client.post(f"/api/runs/{run['id']}/jobs/analyze").json()["id"])
-    dopo = client.get(f"/api/runs/{run['id']}/summary").json()
+    dopo = client.get(f"/api/runs/{run['id']}/summary").json()["modello"]
     assert dopo["stato"] == "analizzato"
     assert dopo["frasi"] and "pezzo" in dopo["frasi"][0]
     # Niente gergo: nessun identificatore di quota nelle frasi.

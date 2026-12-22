@@ -7,6 +7,8 @@ server ci finiva scritto in chiaro.
 
 from __future__ import annotations
 
+import pytest
+
 from pathlib import Path
 
 from core.freecad.runner import run_script
@@ -29,3 +31,11 @@ def test_l_ambiente_del_server_non_arriva_ne_a_freecad_ne_al_log(tmp_path: Path,
     esito = run_script(script, on_line=righe.append)
     assert "valore-segreto-123" not in esito.output
     assert righe[0] == "RIGA UTILE None", "prima dello script il log deve essere vuoto"
+
+
+@pytest.mark.parametrize("riga, rumore", [
+    ("\t\t\t\t(37 %)\t", True), ("   ", True), ("create mesh structure......", True),
+    ("solido 1: 12 facce (37 %)", False), ("corpo 1", False)])
+def test_l_avanzamento_non_copre_l_errore(riga, rumore):
+    from core.freecad.runner import _del_launcher
+    assert _del_launcher(riga) is rumore

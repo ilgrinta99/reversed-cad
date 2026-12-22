@@ -45,8 +45,8 @@ def health() -> dict[str, Any]:
     return {
         "status": "ok",
         # FreeCAD assente non impedisce di aprire l'app: l'analisi della mesh, la
-        # tabella delle quote e le decisioni funzionano comunque. Build e tavola
-        # no — la tavola si disegna sul solido costruito. Va però detto.
+        # tavola, la tabella delle quote e le decisioni funzionano comunque. Lo STEP
+        # e la ricostruzione no. Va però detto.
         "freecad": freecad,
         "parts": [p.id for p in part_registry.all()],
         # Li dice il server perché è il server a saperli leggere: la UI non ha
@@ -262,6 +262,31 @@ def summary(run_id: str) -> dict[str, Any]:
 
     run = _run(run_id)
     return riassumi(run.dir)
+
+
+class CartiglioBody(BaseModel):
+    titolo: str = Field(default="", max_length=80)
+    materiale: str = Field(default="", max_length=60)
+    tolleranza: str = Field(default="", max_length=60)
+    autore: str = Field(default="", max_length=60)
+
+
+@router.get("/runs/{run_id}/cartiglio")
+def cartiglio(run_id: str) -> dict[str, str]:
+    from parts.auto import drawing
+
+    run = _run(run_id)
+    return drawing.cartiglio(run.dir, run.mesh_name)
+
+
+@router.put("/runs/{run_id}/cartiglio")
+def scrivi_cartiglio(run_id: str, body: CartiglioBody) -> dict[str, str]:
+    """Le voci del cartiglio. Sul foglio arrivano al prossimo disegno."""
+    from parts.auto import drawing
+
+    run = _run(run_id)
+    drawing.salva_cartiglio(run.dir, body.model_dump())
+    return drawing.cartiglio(run.dir, run.mesh_name)
 
 
 # -- job --------------------------------------------------------------------

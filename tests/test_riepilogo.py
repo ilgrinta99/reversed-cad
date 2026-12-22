@@ -43,7 +43,7 @@ def _feature(kind: str, buildable: bool, centro=(0.0, 0.0, 0.0)) -> dict:
 
 def test_prima_dell_analisi_il_riepilogo_non_inventa_uno_stato(tmp_path: Path):
     """Nessun file, nessuna frase: «non lo so» detto come si deve."""
-    r = riepilogo.riassumi(tmp_path)
+    r = riepilogo.riassumi_modello(tmp_path)
     assert r["stato"] == "da_analizzare"
     assert r["frasi"] == []
 
@@ -52,7 +52,7 @@ def test_dopo_l_analisi_dice_cosa_ha_trovato_e_basta(tmp_path: Path):
     """Senza ricetta non c'è ancora un modello: non si parla di ricostruzione."""
     _scrivi(tmp_path, "analysis.json",
             _analysis([_feature("foro", True), _feature("libera", False)]))
-    r = riepilogo.riassumi(tmp_path)
+    r = riepilogo.riassumi_modello(tmp_path)
     assert r["stato"] == "analizzato"
     assert len(r["frasi"]) == 1
     assert "1 pezzo" in r["frasi"][0] and "2 dettagli" in r["frasi"][0]
@@ -71,7 +71,7 @@ def test_uno_scostamento_minimo_con_poche_feature_non_e_fedele(tmp_path: Path):
             {"bodies": [{"name": "corpo 1", "key": "c1", "caps": [{"centro": [0, 0, 0]}],
                          "bores": []}]})
     _scrivi(tmp_path, "deviation.json", {"stats": {"mediana_mm": 0.02}})
-    r = riepilogo.riassumi(tmp_path)
+    r = riepilogo.riassumi_modello(tmp_path)
     assert r["stato"] == "parziale"
     assert "9 su 10" not in r["frasi"][1]      # 1 su 10, non il contrario
     assert "1 su 10" in r["frasi"][1]
@@ -84,7 +84,7 @@ def test_tutto_ricostruito_e_scostamento_minimo_e_fedele(tmp_path: Path):
             {"bodies": [{"name": "corpo 1", "key": "c1", "caps": [],
                          "bores": [{"center": [0.0, 0.0, 0.0]}]}]})
     _scrivi(tmp_path, "deviation.json", {"stats": {"mediana_mm": 0.01}})
-    r = riepilogo.riassumi(tmp_path)
+    r = riepilogo.riassumi_modello(tmp_path)
     assert r["stato"] == "fedele"
     assert r["frasi"][1] == "Li ho ricostruiti tutti."
 
@@ -95,31 +95,51 @@ def test_uno_scostamento_grosso_lo_dice_senza_giri_di_parole(tmp_path: Path):
             {"bodies": [{"name": "corpo 1", "key": "c1", "caps": [],
                          "bores": [{"center": [0.0, 0.0, 0.0]}]}]})
     _scrivi(tmp_path, "deviation.json", {"stats": {"mediana_mm": 3.4}})
-    r = riepilogo.riassumi(tmp_path)
+    r = riepilogo.riassumi_modello(tmp_path)
     assert r["stato"] == "grossolano"
     assert "grossolana" in r["frasi"][-1]
     # I millimetri restano: il giudizio accompagna la cifra, non la sostituisce.
     assert "3,400 mm" in r["frasi"][-1]
 
 
-# ------------------------------------------------------- una sola verità
+# ------------------------------------------------------------ la tavola
 
 
-def test_il_riepilogo_e_il_disegno_contano_le_stesse_feature(tmp_path: Path):
-    """Se divergessero, uno dei due mentirebbe — e non si saprebbe quale."""
-    from parts.auto import drawing
+def _controllo(motivi=()):
+    return {"pronto": not motivi, "motivi": list(motivi), "fogli": 2, "pezzi": [
+        {"nome": "Pezzo unico", "quantita": 1, "ingombro": [40.0, 25.0, 12.0],
+         "volume_cm3": 12.0, "elementi": 3}],
+        "prove": [{"nome": "Viste", "che_cosa": "linee", "ok": True, "quanti": 120,
+                   "scarto_mm": 0.0021},
+                  {"nome": "Testi", "che_cosa": "numeri", "ok": not motivi, "quanti": 40,
+                   "scarto_mm": None}]}
 
-    features = [_feature("foro", True, (1.0, 2.0, 3.0)),
-                _feature("libera", False, (9.0, 9.0, 9.0))]
-    recipe = {"bodies": [{"name": "corpo 1", "key": "c1", "caps": [],
-                          "bores": [{"center": [1.0, 2.0, 3.0]}]}]}
-    _scrivi(tmp_path, "analysis.json", _analysis(features))
-    _scrivi(tmp_path, "recipe.json", recipe)
+
+def test_senza_tavola_lo_stato_lo_dice(tmp_path: Path):
     r = riepilogo.riassumi(tmp_path)
+    assert r["stato"] == "da_disegnare" and r["frasi"] == [] and r["motivi"] == []
 
-    fuori_dal_riepilogo = sum(v["quanti"] for v in r["mancante"])
-    fuori_dal_disegno = sum(1 for f in features if not drawing._nel_modello(f, recipe))
-    assert fuori_dal_riepilogo == fuori_dal_disegno == 1
+
+def test_una_tavola_controllata_e_pronta(tmp_path: Path):
+    _scrivi(tmp_path, "controllo.json", _controllo())
+    r = riepilogo.riassumi(tmp_path)
+    assert r["stato"] == "pronto"
+    assert "40 × 25 × 12 mm" in r["frasi"][0]
+    assert r["pezzi"][0]["elementi"] == 3
+    # Il verdetto porta la sua prova: quanto ha guardato e lo scarto peggiore.
+    assert "160" in r["frasi"][1] and "0,002 mm" in r["frasi"][1]
+
+
+def test_una_tavola_con_un_dubbio_non_e_pronta_e_dice_quale(tmp_path: Path):
+    _scrivi(tmp_path, "controllo.json", _controllo(["il modello 3D ha dei buchi"]))
+    r = riepilogo.riassumi(tmp_path)
+    assert r["stato"] == "da_verificare"
+    assert r["motivi"] == ["il modello 3D ha dei buchi"]
+
+
+def test_un_tipo_solo_in_piu_si_dice_al_singolare():
+    voci = [{"quanti": 2, "nome": n} for n in ("fori", "asole", "smussi", "cupole")]
+    assert riepilogo._elenco(voci).endswith("e un altro tipo")
 
 
 # --------------------------------------------------------- domande in chiaro
