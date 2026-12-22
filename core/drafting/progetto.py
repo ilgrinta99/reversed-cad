@@ -99,6 +99,7 @@ class VistaQuotata:
     elementi: list[Siglato] = field(default_factory=list)
     curve: list[CurvaQuotata] = field(default_factory=list)
     fondi: list[FondoQuotato] = field(default_factory=list)
+    fondi_quotati: set[int] = field(default_factory=set)  # id degli elementi col fondo a coordinata
     tracce: list[tuple] = field(default_factory=list)     # (lettera, orizzontale, quota, verso)
 
     @property
@@ -117,7 +118,7 @@ class Progetto:
     iso: dict
     scoperti: list[str]
     forme: list[Forma] = field(default_factory=list)      # sfere, coni, tori: S1, S2…
-    solo_in_tabella: int = 0      # tasche diverse la cui profondità nessuna sezione mostra
+    solo_in_tabella: list[str] = field(default_factory=list)    # tasche senza sezione: le sigle
 
 
 def numero(v: float) -> str:
@@ -210,9 +211,7 @@ def progetta(m: Misure) -> Progetto:
     scoperti += [f"cupola in {_posizione(e.centro)}: superficie curva libera, quotata solo "
                  "nell'ingombro" for e in m.elementi if e.tipo == "cupola" and not e.profilo]
     iso = Ripresa(m.topo, *DIREZIONI["iso"]).disegno(nascosti=False)
-    mostrate = set().union(*(_tagliate_da(m, c) for c in scelte if c.piano is not None))
-    resto = {_uguali(e) for e in m.elementi if _cieco(e)} - mostrate
-    return Progetto(m, viste, iso, scoperti, forme, len(resto))
+    return Progetto(m, viste, iso, scoperti, forme, _senza_sezione(viste))
 
 
 def _camere_curve(m) -> list[np.ndarray]:
@@ -248,7 +247,7 @@ def _uguali(e: Elemento) -> tuple:
     return e.tipo, misura_elemento(e), numero(e.profondita), int(np.abs(e.n).argmax())
 
 
-def _piani_della_tasca(e: Elemento, k: int) -> tuple[float, float, float]:
+def _piani_della_tasca(m: Misure, e: Elemento, k: int) -> tuple[float, float, float]:
     """Fra quali quote un piano normale a `k` taglia bene la tasca, e la migliore.
 
     Una sede tonda si taglia sull'asse, altrimenti in sezione sembra più stretta di
@@ -256,6 +255,14 @@ def _piani_della_tasca(e: Elemento, k: int) -> tuple[float, float, float]:
     """
     lo, hi = float(e.bocche[0].anello[:, k].min()), float(e.bocche[0].anello[:, k].max())
     c, largo = (lo + hi) / 2, hi - lo
+    if e.fondi:
+        # A gradini: conta dov'è il fondo più basso, che può stare in un angolo.
+        V = m.topo.V[m.topo.F[e.facce]]
+        giu = (np.abs((e.centro - V) @ e.n - e.profondita) < STESSO).all(1)
+        if giu.any():
+            a, b = float(V[giu][:, :, k].min()), float(V[giu][:, :, k].max())
+            if abs((a + b) / 2 - c) > 0.05 * largo:
+                return a + 0.3 * (b - a), b - 0.3 * (b - a), (a + b) / 2
     gioco = (0.05 if e.forma["t"] in ("cerchio", "ellisse", "asola") else 0.4) * largo
     return c - gioco, c + gioco, c
 
@@ -285,7 +292,7 @@ def _fondo(m: Misure, e: Elemento, M, piano: float) -> tuple[np.ndarray, np.ndar
     tratti = np.sort(S[giu] @ lungo, axis=1)
     interi: list[list[float]] = []
     for a, b in tratti[np.argsort(tratti[:, 0])]:
-        if interi and a <= interi[-1][1] + STESSO:
+        if interi and a <= interi[-1][1] + 1e-6:         # un perno sfiorato li divide
             interi[-1][1] = max(interi[-1][1], b)
         else:
             interi.append([a, b])
@@ -316,7 +323,7 @@ def _tagliate(m: Misure, u, w, quota: float) -> set[tuple]:
     for e in m.elementi:
         if not _cieco(e) or abs(float(e.n @ M[2])) > 0.02:
             continue
-        lo, hi, _ = _piani_della_tasca(e, k)
+        lo, hi, _ = _piani_della_tasca(m, e, k)
         if not lo <= quota <= hi or (chiave := _uguali(e)) in out:
             continue
         piano = _generico(m, M, quota) if piano is None else piano
@@ -339,7 +346,7 @@ def _piani(m: Misure, k: int) -> list[float]:
     fuori = set()
     for e in m.elementi:
         if _cieco(e) and abs(e.n[k]) < 0.02:
-            lo, hi, c = _piani_della_tasca(e, k)
+            lo, hi, c = _piani_della_tasca(m, e, k)
             for q in (c, c + 0.3 * (hi - c), c - 0.3 * (c - lo)):
                 if np.abs(pareti - q).min() > 0.02:
                     fuori.add(round(q, 4))
@@ -359,12 +366,20 @@ def _sezione_della_tasca(m: Misure, e: Elemento, mancanti: set[int]) -> _Candida
         k = int(np.abs(np.cross(u, w)).argmax())
         if abs(e.n[k]) > 0.02:
             continue
-        lo, hi, c = _piani_della_tasca(e, k)
+        lo, hi, c = _piani_della_tasca(m, e, k)
         for q in _piani(m, k):
             if lo <= q <= hi and _uguali(e) in (viste := _tagliate(m, u, w, q)):
                 prove.append((len(viste), -ordine, -abs(q - c), dir_, q))
     if not prove:
-        return _sezione(m, "fronte" if abs(e.n[1]) < 0.5 else "sinistra", set(), e.centro)
+        # Il fondo non è piano, e la profondità non si può scrivere: la tasca si taglia
+        # lo stesso, che la forma del fondo si veda.
+        dir_ = "fronte" if abs(e.n[1]) < 0.5 else "sinistra"
+        k = int(np.abs(np.cross(*DIREZIONI[dir_])).argmax())
+        lo, hi, c = _piani_della_tasca(m, e, k)
+        dentro = [q for q in _piani(m, k) if lo <= q <= hi]
+        if abs(e.n[k]) > 0.02 or not dentro:
+            return _sezione(m, dir_, set(), e.centro)
+        return _Candidata(m, dir_, _lungo_la_vista(dir_, min(dentro, key=lambda q: abs(q - c))))
     prove = sorted((p for p in prove if p[0] == max(prove)[0]), reverse=True)[:12]
 
     def mostrati(p):
@@ -421,7 +436,7 @@ def _fondi(m: Misure, scelte, viste) -> None:
             chiave = _uguali(e)
             if not _cieco(e) or chiave in fatte or id(e) not in sigle or abs(float(e.n @ M[2])) > 0.02:
                 continue
-            lo, hi, _ = _piani_della_tasca(e, k)
+            lo, hi, _ = _piani_della_tasca(m, e, k)
             if not lo <= c.piano * M[2][k] <= hi or (x := _fondo(m, e, M, c.ripresa.piano)) is None:
                 continue
             f = qui.setdefault(chiave, FondoQuotato(e, e.profondita, *x))
@@ -430,10 +445,17 @@ def _fondi(m: Misure, scelte, viste) -> None:
         for f in qui.values():
             f.sigle.sort(key=lambda s: (s[0], int(s[1:])))
             # Il fondo di una cavità grande ha già la sua quota a coordinata.
-            su = [q.su for q in (*v.centri_x, *v.centri_y)]
-            asse = int(np.abs(f.verso).argmax())
-            if not any(abs(q - f.punto[asse]) < STESSO for q in su):
+            if not any(id(e) in v.fondi_quotati for e in m.elementi if _uguali(e) == _uguali(f.elemento)):
                 v.fondi.append(f)
+
+
+def _senza_sezione(viste) -> list[str]:
+    """Le sigle delle tasche la cui profondità si legge solo in tabella."""
+    detti = {_uguali(f.elemento) for v in viste for f in v.fondi}
+    ciechi = [s for v in viste for s in v.elementi if _cieco(s.elemento)]
+    detti |= {_uguali(s.elemento) for s in ciechi if any(id(s.elemento) in v.fondi_quotati for v in viste)}
+    return sorted((s.sigla for s in ciechi if _uguali(s.elemento) not in detti),
+                  key=lambda s: (s[0], int(s[1:])))
 
 
 def _sezione(m: Misure, dir_: str, elementi: set[int], punto=None) -> _Candidata | None:
@@ -564,6 +586,7 @@ def _centri(m, viste) -> None:
         M = riferimento(v.u, v.w)
         x0, y0, x1, y1 = v.disegno["bbox"]
         gruppi: tuple[list, list] = ([], [])
+        quotati: list[tuple[int, float, int]] = []
 
         def aggiungi(asse, su, da, a):
             gemella = next((q for q in gruppi[asse] if abs(q.su - su) < STESSO), None)
@@ -601,12 +624,17 @@ def _centri(m, viste) -> None:
                 fondi.add(i)
                 su = float(Q[:, asse].mean() - e.profondita * (b.n @ M[asse]))
                 aggiungi(asse, su, float(Q[:, 1 - asse].min()), float(Q[:, 1 - asse].max()))
+                quotati.append((asse, su, id(e)))
         for fila, quote, nome in ((gruppi[0], v.quote_x, "centri_x"), (gruppi[1], v.quote_y, "centri_y")):
             fila = [q for q in fila if q.valore > STESSO and all(abs(q.su - r.su) >= STESSO for r in quote)]
             fila.sort(key=lambda q: q.valore)
             # Troppe quote su un lato non si leggono: le posizioni restano in tabella.
             if len(fila) + len(quote) <= FILA_MAX:
                 setattr(v, nome, fila)
+        for asse, su, chi in quotati:
+            scritte = (v.centri_x + v.quote_x, v.centri_y + v.quote_y)[asse]
+            if any(abs(q.su - su) < STESSO for q in scritte):
+                v.fondi_quotati.add(chi)
 
 
 def _grande(e: Elemento, vista, lati) -> bool:

@@ -227,8 +227,9 @@ def _quote(coppie, tavola) -> dict:
 def _scarto_fondo(topo, v: VistaInTavola, f) -> float:
     """La profondità scritta in sezione, rimisurata sul contorno tagliato della mesh.
 
-    Tre cose: il richiamo tocca il bordo del materiale, sopra c'è il vuoto, e alla
-    profondità dichiarata c'è davvero la faccia su cui la tasca si apre.
+    Tre cose: il richiamo tocca il bordo del materiale, appena sopra c'è il vuoto, e alla
+    profondità dichiarata c'è davvero la faccia su cui la tasca si apre. Che sia la
+    profondità di *quella* tasca lo dice l'elemento, rimisurato in `_elementi`.
     """
     M = riferimento(v.vista.u, v.vista.w)
     T = topo.V[topo.F] @ M.T
@@ -237,8 +238,9 @@ def _scarto_fondo(topo, v: VistaInTavola, f) -> float:
     S = _taglio(T[k], z[k])
     p, verso = np.asarray(f.punto, float), np.asarray(f.verso, float)
     tocca = float(_distanze(p[None], S)[0][0])
-    if _nel_pieno(p + verso * f.profondita / 2, S):
+    if _nel_pieno(p + verso * min(0.02, f.profondita / 2), S):
         return math.inf
+    tocca = max(tocca, abs(f.profondita - f.elemento.profondita))
     capi = np.vstack([S[:, :2], S[:, 2:]]) @ verso
     return max(tocca, float(np.abs(capi - (p @ verso + f.profondita)).min()))
 
@@ -310,6 +312,11 @@ def _testi(coppie, tavola) -> dict:
         attesi = [numero(q.valore) for q in (*v.vista.quote, *v.vista.centri_x, *v.vista.centri_y,
                                              *v.vista.ingombri)]
         attesi += [c.testo for c in v.vista.curve] + [f.testo for f in v.vista.fondi]
+        for lettera, *_ in v.vista.tracce:
+            quanti += 1
+            if scritti.count(lettera) < 2:
+                motivi.append(f"SEZIONE {lettera}-{lettera}: in {v.nome} manca la lettera che dice "
+                              "dove passa il taglio")
         for a in attesi:
             quanti += 1
             if not any(a == s or s.endswith("× " + a) for s in scritti):
@@ -329,9 +336,11 @@ def _testi(coppie, tavola) -> dict:
             sul_foglio = [p[3] for p in tavola.fogli[fogli[0]].p if p[0] == "text"]
             if not any(s.startswith(nome) for s in sul_foglio):
                 motivi.append(f"{nome}: il nome non è sul suo foglio")
-            # Le celle della riga: nome, quantità, ingombro, volume, foglio.
-            if not any(r[0].startswith(nome) and len(r) > 4 and r[4].split("–")[0] == str(fogli[0] + 1)
-                       for r in righe.values()):
+            # Le celle dopo il nome: quantità, ingombro, volume, foglio. Una distinta
+            # lunga va su due colonne, e il nome può stare a metà della riga.
+            if not any((c == nome or c.startswith(nome + " (")) and j + 4 < len(r)
+                       and r[j + 4].split("–")[0] == str(fogli[0] + 1)
+                       for r in righe.values() for j, c in enumerate(r)):
                 motivi.append(f"{nome}: la distinta non dice in che foglio sta")
     tutti = [p[3] for f in tavola.fogli for p in f.p if p[0] == "text"]
     for _, g in coppie:

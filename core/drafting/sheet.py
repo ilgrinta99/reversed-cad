@@ -296,6 +296,13 @@ TRANSLITTERA = {
 }
 
 
+def non_scrivibili(s):
+    """I caratteri che nel PDF diventerebbero un punto interrogativo, una volta ciascuno."""
+    for k, v in TRANSLITTERA.items():
+        s = s.replace(k, v)
+    return ''.join(dict.fromkeys(c for c in s if not c.encode('cp1252', 'ignore')))
+
+
 def _cp1252(s):
     for k, v in TRANSLITTERA.items():
         if k in s:

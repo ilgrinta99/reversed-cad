@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import json
 import time
+import unicodedata
 from datetime import date
 from functools import lru_cache
 from pathlib import Path
@@ -20,7 +21,7 @@ import numpy as np
 from core.drafting.controllo import controlla
 from core.drafting.progetto import progetta
 from core.drafting.quotatura import componi
-from core.drafting.sheet import scrivi_dxf, scrivi_pdf, scrivi_svg
+from core.drafting.sheet import non_scrivibili, scrivi_dxf, scrivi_pdf, scrivi_svg
 from core.mesh.loader import load_mesh
 from core.mesh.mesh import MeshNonLeggibile
 from core.mesh.misure import rileva
@@ -46,13 +47,23 @@ def cartiglio(run_dir: Path, mesh_name: str) -> dict:
         salvate = {}
     salvate = salvate if isinstance(salvate, dict) else {}
     voci = {k: str(salvate.get(k, "")).strip() for k in VOCI}
-    voci["titolo"] = voci["titolo"] or Path(mesh_name).stem
+    voci["titolo"] = voci["titolo"] or _titolo_del_file(mesh_name)
     return {**voci, "pezzi": _nomi(salvate.get("pezzi"))}
+
+
+def _titolo_del_file(mesh_name: str) -> str:
+    return unicodedata.normalize("NFC", Path(mesh_name).stem)[:80].strip()
+
+
+def illeggibili(voci: dict, mesh_name: str) -> str:
+    """I caratteri che il PDF non sa scrivere, fra quelli che ha scritto l'utente."""
+    testi = [str(voci.get(k, "")) for k in VOCI] + _nomi(voci.get("pezzi"))
+    return non_scrivibili("".join(t for t in testi if t != _titolo_del_file(mesh_name)))
 
 
 def _nomi(nomi) -> list[str]:
     """Nomi su una riga; i vuoti in coda non si salvano."""
-    puliti = [" ".join(str(n or "").split()) for n in nomi] if isinstance(nomi, list) else []
+    puliti = [" ".join(unicodedata.normalize("NFC", str(n or "")).split()) for n in nomi] if isinstance(nomi, list) else []
     while puliti and not puliti[-1]:
         puliti.pop()
     return puliti
@@ -149,7 +160,7 @@ def _misurate(mesh_path: Path, _data: int, _peso: int, log: _Muto):
 
 def _scheda(nome: str, tavola, k: int, p, g) -> dict:
     return {"nome": nome, "quantita": p.quantita,
-            "foglio": min(v.foglio for v in tavola.viste if v.pezzo == k) + 1,
+            "foglio": tavola.dove[k],
             "ingombro": [round(float(v), 2) for v in p.topo.alto - p.topo.basso],
             "volume_cm3": round(abs(float(p.topo.volume)) / 1000.0, 2) if p.topo.chiusa else None,
             "elementi": len(g.misure.elementi)}

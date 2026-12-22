@@ -66,7 +66,9 @@ export default function Disegno({ run, stepPossibile }) {
     .sort((a, b) => parseInt(a.slice(9), 10) - parseInt(b.slice(9), 10))
 
   async function aggiorna(voci) {
-    await api.salvaCartiglio(run.id, voci)
+    try {
+      await api.salvaCartiglio(run.id, voci)
+    } catch (e) { setErrore(e.message); return false }
     return disegna()
   }
 

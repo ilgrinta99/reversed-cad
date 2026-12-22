@@ -5,13 +5,21 @@ async function req(path, options = {}) {
   if (!res.ok) {
     let detail = res.statusText
     try {
-      detail = (await res.json()).detail ?? detail
+      detail = leggibile((await res.json()).detail) ?? detail
     } catch {
       /* corpo non JSON: resta statusText */
     }
     throw new Error(detail)
   }
   return res.status === 204 ? null : res.json()
+}
+
+// Un campo che non va bene arriva come elenco di errori in inglese: qui diventa una frase.
+function leggibile(detail) {
+  if (!Array.isArray(detail)) return detail
+  const lungo = detail.find((d) => d.type === 'string_too_long')
+  if (lungo) return `un testo è troppo lungo, al massimo ${lungo.ctx?.max_length} caratteri`
+  return 'uno dei dati scritti non è valido'
 }
 
 const json = (body) => ({

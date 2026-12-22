@@ -270,7 +270,7 @@ class CartiglioBody(BaseModel):
     tolleranza: str = Field(default="", max_length=60)
     autore: str = Field(default="", max_length=60)
     #: I nomi dei pezzi, nell'ordine della distinta. Vuoto: resta il numero.
-    pezzi: list[Annotated[str, Field(max_length=60)]] = Field(default_factory=list, max_length=500)
+    pezzi: list[Annotated[str, Field(max_length=60)]] = Field(default_factory=list, max_length=5000)
 
 
 @router.get("/runs/{run_id}/cartiglio")
@@ -287,7 +287,11 @@ def scrivi_cartiglio(run_id: str, body: CartiglioBody) -> dict[str, Any]:
     from parts.auto import drawing
 
     run = _run(run_id)
-    drawing.salva_cartiglio(run.dir, body.model_dump())
+    voci = body.model_dump()
+    if strani := drawing.illeggibili(voci, run.mesh_name):
+        raise HTTPException(422, f"il PDF non sa scrivere questi caratteri: {' '.join(strani)}. "
+                                 "Usa lettere latine, numeri e punteggiatura.")
+    drawing.salva_cartiglio(run.dir, voci)
     return drawing.cartiglio(run.dir, run.mesh_name)
 
 

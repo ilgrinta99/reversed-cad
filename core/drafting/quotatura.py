@@ -51,6 +51,7 @@ class Tavola:
     fogli: list[Foglio]
     viste: list[VistaInTavola]
     nomi: list[str] = field(default_factory=list)         # dei pezzi, come sul foglio
+    dove: list[str] = field(default_factory=list)         # in che fogli stanno: «2–3»
 
 
 def scala_testo(s: float) -> str:
@@ -119,6 +120,38 @@ def _incroci(p, q, S) -> int:
     t = (v[:, 0] * e[:, 1] - v[:, 1] * e[:, 0]) / den
     s = (v[:, 0] * d[1] - v[:, 1] * d[0]) / den
     return int(((t > 0) & (t < 1) & (s >= 0) & (s <= 1) & np.isfinite(den)).sum())
+
+
+def _compatibili(prove: list[list[tuple]]) -> list:
+    """Una scelta per ogni estremo, senza che la lettera di uno tocchi un altro.
+
+    Se non ce n'è una per tutti, None a chi resta fuori: meglio dichiararlo che
+    scrivere una lettera barrata.
+    """
+    def bene(x, y) -> bool:
+        a, b = x[0], y[0]
+        return not (a[0] - 0.5 < b[2] and b[0] < a[2] + 0.5 and a[1] - 0.5 < b[3] and b[1] < a[3] + 0.5
+                    or _tocca_segmenti(a, np.array(y[1]), 0.3).any()
+                    or _tocca_segmenti(b, np.array(x[1]), 0.3).any())
+    passi = 0
+
+    def cerca(i, scelti):
+        nonlocal passi
+        if i == len(prove):
+            return scelti
+        for p in prove[i]:
+            passi += 1
+            if passi > 4000:
+                return None
+            if all(bene(p, q) for q in scelti) and (r := cerca(i + 1, [*scelti, p])) is not None:
+                return r
+        return None
+    if (tutti := cerca(0, [])) is not None:
+        return tutti
+    out: list = []
+    for p in prove:
+        out.append(next((x for x in p if all(bene(x, y) for y in out if y)), None))
+    return out
 
 
 def _segmenti_di(pr) -> np.ndarray:
@@ -352,30 +385,57 @@ class _Blocco(Foglio):
                            anc, 90.0, "misura")
 
     def _tracce(self) -> None:
-        """Il piano di sezione: mezzeria da parte a parte, estremi grossi, frecce e lettera."""
+        """Il piano di sezione: mezzeria da parte a parte, estremi grossi, frecce e lettera.
+
+        Due sezioni vicine si contendono lo stesso posto: gli estremi di tutte le tracce si
+        scelgono insieme, allungando quelli che servono, finché nessuna lettera è toccata.
+        """
         s, (x0, y0, x1, y1) = self.s, self.box
+        capi = []
         for lettera, orizz, quota, verso in self.v.tracce:
             q = quota * s
             a, b = (x0, x1) if orizz else (y0, y1)
             P = (lambda t, r: (t, r)) if orizz else (lambda t, r: (r, t))
             self.segna(self.linea, *P(a - 2.0, q), *P(b + 2.0, q), "mezzeria")
-            for t0, segno in ((a, -1.0), (b, 1.0)):
-                for lungo in (6.0, 8.0, 10.0, 12.0, 4.0):
-                    fine = t0 + segno * (1.5 + lungo)
-                    punta = q + verso * 5.0
-                    posti = [P(fine + segno * 2.2, q + verso * 2.5), P(fine, punta + verso * 2.2),
-                             P(fine - segno * 2.2, q + verso * 2.5), P(fine + segno * 2.2, q - verso * 1.5)]
-                    libero = next((c for c in posti if self.libero(scatola_testo(
-                        c[0], c[1] - 1.2, lettera, 3.5, "middle", 0.0, True), 0.3)), None)
-                    if libero:
-                        break
-                if not libero:
+            capi += [(lettera, P, q, verso, a, -1.0), (lettera, P, q, verso, b, 1.0)]
+        # Solo gli estremi dallo stesso lato si danno fastidio.
+        lati: dict[tuple, list] = {}
+        for capo in capi:
+            lati.setdefault((capo[1](1.0, 0.0), capo[5]), []).append(capo)
+        for gruppo in lati.values():
+            prove = [self._estremi(*capo) for capo in gruppo]
+            for (lettera, P, _, verso, _, _), scelto in zip(gruppo, _compatibili(prove)):
+                if scelto is None:                    # il controllo se ne accorge
                     continue
-                self.segna(self.linea, *P(t0 + segno * 2.0, q), *P(fine, q), "spigolo")
-                self.segna(self.linea, *P(fine, q), *P(fine, punta - verso * 2.0), "misura")
-                self.segna(self.freccia, P(fine, punta), P(0.0, verso))
-                self.segna(self.testo, libero[0], libero[1] - 1.2, lettera, 3.5, "middle", 0.0,
-                           "spigolo", True)
+                _, (grossa, gambo), punta, (tx, ty) = scelto
+                self.segna(self.linea, *grossa, "spigolo")
+                self.segna(self.linea, *gambo, "misura")
+                self.segna(self.freccia, punta, P(0.0, verso))
+                self.segna(self.testo, tx, ty, lettera, 3.5, "middle", 0.0, "spigolo", True)
+
+    def _estremi(self, lettera, P, q, verso, t0, segno) -> list[tuple]:
+        """Dove può stare quell'estremo, dal migliore: (scatola, tratti, punta, testo).
+
+        Accanto al pezzo; se le quote non lasciano posto, oltre le quote, sulla stessa
+        linea: la traccia si legge dai suoi estremi.
+        """
+        out = []
+        e = ingombro(self)
+        k = 0 if P(1.0, 0.0)[0] else 1
+        oltre = (e[k + 2] if segno > 0 else e[k]) + segno * 2.0
+        dove = [(t0 + segno * 2.0, t0 + segno * (1.5 + lungo)) for lungo in (6.0, 8.0, 10.0, 12.0, 4.0)]
+        dove += [(oltre + segno * 9.0 * i, oltre + segno * (9.0 * i + 5.0)) for i in range(6)]
+        for inizio, fine in dove:
+            punta = q + verso * 5.0
+            tratti = [(*P(inizio, q), *P(fine, q)), (*P(fine, q), *P(fine, punta))]
+            if any(_tocca_segmenti(b, np.array(tratti), 0.3).any() for b in self.testi):
+                continue
+            for x, y in (P(fine + segno * 2.2, q + verso * 2.5), P(fine, punta + verso * 2.2),
+                         P(fine - segno * 2.2, q + verso * 2.5), P(fine + segno * 2.2, q - verso * 1.5)):
+                b = scatola_testo(x, y - 1.2, lettera, 3.5, "middle", 0.0, True)
+                if self.libero(b, 0.3) and not _tocca_segmenti(b, np.array(tratti), 0.3).any():
+                    out.append((b, tratti, P(fine, punta), (x, y - 1.2)))
+        return out
 
     def _etichetta(self, testi, contorno=None, fisso=None) -> None:
         """Una sigla con la sua freccia, nel posto libero che incrocia meno linee."""
@@ -588,8 +648,7 @@ def _note(g: Progetto, soprattutto=()) -> list:
     if any(not v.disegno["nascosti"] and v.piano is None for v in g.viste) and len(g.viste) > 3:
         voci.append("Spigoli nascosti omessi dove le sezioni li mostrano.")
     if g.solo_in_tabella:
-        voci.append("Di " + ("una tasca" if g.solo_in_tabella == 1 else f"{g.solo_in_tabella} tasche")
-                    + " la profondità è scritta solo in tabella, senza sezione.")
+        voci.append(f"La profondità di {', '.join(g.solo_in_tabella)} è scritta solo in tabella.")
     out.append(_Note("NOTE", voci))
     return out
 
@@ -915,6 +974,13 @@ def _impila(blocchi):
         if not file:
             return None
         avanza = max(0.0, (y + 7.0 - (tetto if y + 7.0 > tetto else y0)) / (len(file) + 1))
+        # Una fila larga quanto il foglio non scende mai all'altezza del cartiglio.
+        sotto = y1
+        for i, (_, _, h, largo) in enumerate(file, 1):
+            sotto -= h
+            if largo > x1 - x0 - COLONNA:
+                avanza = min(avanza, max(0.0, (sotto - tetto) / i))
+            sotto -= 7.0
         y, pagina = y1, []
         for fila, w, h, largo in file:
             y -= min(avanza, 12.0)
@@ -980,11 +1046,21 @@ def _distinta(dati, coppie, nomi, dove) -> _Compositore:
 
 
 def nomi_dei_pezzi(coppie, scelti=()) -> list[str]:
-    """Il nome scritto da chi disegna; dove manca, il numero."""
+    """Il nome scritto da chi disegna; dove manca, il numero. Mai due pezzi con lo stesso."""
     unico = len(coppie) == 1 and coppie[0][0].quantita == 1
     dati = [" ".join(str(n).split()) for n in scelti or ()]
     dati += [""] * (len(coppie) - len(dati))
-    return [d or ("Pezzo unico" if unico else f"Pezzo {i}") for i, d in enumerate(dati[:len(coppie)], 1)]
+    dati = dati[:len(coppie)]
+    nomi = ["" if d else "Pezzo unico" if unico else f"Pezzo {i}" for i, d in enumerate(dati, 1)]
+    presi = set(filter(None, nomi))
+    for i, d in enumerate(dati):
+        if d:
+            nome, n = d, 2
+            while nome in presi:
+                nome, n = f"{d} ({n})", n + 1
+            nomi[i] = nome
+            presi.add(nome)
+    return nomi
 
 
 def componi(coppie, cartiglio: dict, avvisi: dict[int, list[str]] | None = None) -> Tavola:
@@ -1004,7 +1080,8 @@ def componi(coppie, cartiglio: dict, avvisi: dict[int, list[str]] | None = None)
     if len(coppie) > 1:
         # Quanti fogli prende la distinta non dipende dai numeri che ci si scrivono.
         n = len(_distinta(cartiglio, coppie, estesi, ["888–888"] * len(coppie)).fogli)
-        c.davanti(_distinta(cartiglio, coppie, estesi, [_intervallo((a + n, b + n)) for a, b in dove]))
+        dove = [(a + n, b + n) for a, b in dove]
+        c.davanti(_distinta(cartiglio, coppie, estesi, [_intervallo(d) for d in dove]))
     tavola = c.chiudi()
-    tavola.nomi = nomi
+    tavola.nomi, tavola.dove = nomi, [_intervallo(d) for d in dove]
     return tavola

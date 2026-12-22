@@ -161,9 +161,25 @@ def test_i_nomi_dei_pezzi_arrivano_sul_foglio_e_nel_riepilogo(client, tmp_path):
     assert r.status_code == 200 and r.json()["pezzi"] == ["", "Coper chio"]
     disegna(client, run)
     assert [(p["nome"], p["foglio"]) for p in client.get(f"{url}/summary").json()["pezzi"]] == [
-        ("Pezzo 1", 2), ("Coper chio", 3)]
+        ("Pezzo 1", "2"), ("Coper chio", "3")]
     assert "Coper chio" in client.get(f"{url}/artifacts/drawing_p3.svg").text
     assert client.put(f"{url}/cartiglio", json={"pezzi": ["x" * 61]}).status_code == 422
+
+
+def test_un_nome_che_il_pdf_non_sa_scrivere_si_rifiuta_con_una_frase(client, box_obj):
+    run = create(client, box_obj)
+    r = client.put(f"/api/runs/{run['id']}/cartiglio", json={"pezzi": ["盒子", "Coperchio"]})
+    assert r.status_code == 422 and "盒" in r.json()["detail"] and "Coperchio" not in r.json()["detail"]
+    assert client.put(f"/api/runs/{run['id']}/cartiglio", json={"pezzi": ["Città → àèìòù €"]}).status_code == 200
+
+
+def test_il_titolo_che_viene_dal_file_si_puo_sempre_salvare(client, box_obj, tmp_path):
+    lungo = tmp_path / ("盒" * 3 + "x" * 87 + ".obj")
+    lungo.write_bytes(box_obj.read_bytes())
+    run = create(client, lungo)
+    url = f"/api/runs/{run['id']}/cartiglio"
+    voci = client.get(url).json()
+    assert client.put(url, json={**voci, "materiale": "PLA", "pezzi": [""] * 501}).status_code == 200
 
 
 def test_il_pdf_si_scarica_con_il_nome_del_disegno(client, box_obj):
