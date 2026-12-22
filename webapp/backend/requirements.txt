@@ -7,6 +7,8 @@ fastapi==0.141.1
 uvicorn[standard]==0.52.4
 python-multipart==0.0.32
 pydantic==2.13.4
+# Fusione dei corpi che si compenetrano (core/mesh/pezzi.py). Porta solo numpy.
+manifold3d==4.0.0
 
 # sviluppo e test
 pytest==9.1.1
