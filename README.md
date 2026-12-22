@@ -82,6 +82,18 @@ fallisce se lo smoke test headless non passa.
 
 Test: `python -m pytest tests/ -q`. Quelli che richiedono FreeCAD si saltano da soli se non c'è.
 
+### App da installare (Mac e Windows)
+
+Lo stesso portale in una finestra sua: niente server, niente attese, i disegni restano sul
+computer di chi li fa. **FreeCAD non serve**: PDF, DXF, controlli e nomi dei pezzi funzionano
+senza. Se c'è (oggi solo su Mac), si accendono anche lo STEP e la ricostruzione in Modalità tecnica.
+
+- **Mac** (chip Apple, macOS 14 o più recente): `PYTHON=… desktop/costruisci_mac.sh` →
+  `output/app/Disegno-quotato-mac.dmg`, firmato e, col profilo di notarizzazione, col visto di Apple.
+- **Windows** (10/11 a 64 bit): lo costruisce e lo prova GitHub, `.github/workflows/app-windows.yml`;
+  l'installatore è fra gli «Artifacts» dell'esecuzione.
+- **Dati**: `~/Library/Application Support/Disegno quotato` e `%LOCALAPPDATA%\Disegno quotato`.
+
 ### Deploy di prova (Render)
 
 Per un link pubblico su cui provare la pipeline, senza tenere nulla acceso in locale:

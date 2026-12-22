@@ -18,11 +18,11 @@ jobs:
     env:
       PYTHONUTF8: "1"
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
         with:
           python-version: "3.13"
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v5
         with:
           node-version: "22"
       - name: Pagina
@@ -33,7 +33,13 @@ jobs:
       - name: Dipendenze
         run: pip install -r webapp/backend/requirements.txt -r desktop/requirements.txt
       - name: Test del disegno su Windows
-        run: python -m pytest tests/test_desktop.py tests/test_quotatura.py tests/test_fondi.py tests/test_auto_run.py -q
+        shell: bash
+        run: |
+          python -m pytest tests/test_desktop.py tests/test_quotatura.py tests/test_fondi.py tests/test_auto_run.py -q --tb=short > prova.txt 2>&1 && { tail -3 prova.txt; exit 0; }
+          cat prova.txt
+          # Nella pagina dell'esecuzione, dove si legge anche senza accedere ai log.
+          echo "::error::$(grep -E '^(E  |FAILED|ERROR|tests.*: in|[0-9]+ (passed|failed))' prova.txt | cut -c1-260 | tail -45 | sed 's/%/%25/g' | awk '{printf "%s%%0A", $0}')"
+          exit 1
       - name: App
         run: pyinstaller desktop/app.spec --noconfirm --log-level WARN
       - name: Installatore

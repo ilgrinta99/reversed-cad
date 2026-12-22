@@ -439,6 +439,15 @@ Limiti dichiarati:
 
 Prossimi passi: numero di denti e passo per gli ingranaggi al posto delle coordinate.
 
+### App da installare (FASE 15)
+
+- `desktop/avvio.py` accende il backend su 127.0.0.1, porta libera, e apre una finestra
+  (pywebview). `--prova FILE` fa il giro completo senza finestra: lo usano le due ricette.
+- Render gratuito non basta: 512 MB, e un disegno ne usa 1,0–1,3 GB. Da qui l'app.
+- Provata su Mac coi tre modelli e FreeCAD reso inaccessibile: tutti pronti, 4 fogli.
+- Limiti: Mac solo con chip Apple; su Windows FreeCAD non viene cercato, quindi niente STEP;
+  Windows senza firma, alla prima apertura avvisa. Nessun aggiornamento automatico.
+
 ### Aperto sulla web app
 1. **Immagine Docker mai costruita davvero.** FreeCAD conda-forge è stato verificato
    installandolo direttamente (è quel che fa il Dockerfile), ma nel container di
