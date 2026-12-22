@@ -6,7 +6,7 @@ segmento si calcola **analiticamente** quale tratto è coperto da quale triangol
 niente campionamento, niente risoluzione di un'immagine, niente FreeCAD.
 
 Lo stesso JSON di primitive che usciva dall'HLR di TechDraw entra nel compositore
-(`tavola.py`): `l` segmento, `a` arco, `c` cerchio, `e` ellisse, `p` polilinea.
+(`quotatura.py`): `l` segmento, `a` arco, `c` cerchio, `e` ellisse, `p` polilinea.
 """
 
 from __future__ import annotations

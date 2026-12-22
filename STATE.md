@@ -8,8 +8,10 @@ non porta si vede sulla tavola, con posizione e ingombro. FASE 11: la cupola non
 era una superficie libera — è un paraboloide, e adesso si costruisce. FASE 12: la
 pagina si legge senza essere del mestiere. FASE 13: sulla tavola c'è ogni
 elemento del modello — pareti, fori, asole, aperture — e ciò che il modello non
-porta ha il suo contorno vero, non un rettangolo.
-**Aggiornato:** 2026-09-24
+porta ha il suo contorno vero, non un rettangolo. **FASE 14: la tavola nasce dalla
+mesh, non dalla ricostruzione, e viene ricontrollata prima di dirsi pronta.** Le
+sezioni FASE 8–13 raccontano la tavola precedente.
+**Aggiornato:** 2026-12-22
 
 ## Fatto
 - [x] FASE 1 — briefing: quote della tavola, misura della mesh, discrepanze D1–D8, ambiguità A–G
@@ -34,6 +36,7 @@ porta ha il suo contorno vero, non un rettangolo.
 - [x] FASE 13 — ogni elemento del modello in tavola: pareti misurate anche quando
       il raccordo di base le fonde, asole e vani rettangolari costruiti, contorno
       vero delle superfici non ricostruite
+- [x] FASE 14 — tavola dalla mesh con controllo automatico, portale a un gesto
 
 ## Uscite
 | file | contenuto |
@@ -396,6 +399,37 @@ R1.99 invece di R0.81: costruirle da quel raggio inventerebbe un foro largo il
 doppio. Restano dichiarate, col contorno vero; per costruirle serve un fit
 ellittico delle testate — lo stesso lavoro che la decisione A aveva escluso per
 il raccordo di base.
+
+### La tavola viene dalla mesh, e si controlla da sola (FASE 14)
+
+Prima la tavola disegnava la **ricostruzione parametrica**: dove la ricostruzione
+semplificava, semplificava anche il disegno, e il PDF arrivava solo dopo build e
+domande. Adesso viste, sezioni e quote nascono dalla mesh caricata.
+
+- **Percorso:** `pezzi.py` (separa, fonde i corpi, riconosce i pezzi uguali) →
+  `misure.py` + `forme.py` (fori, tasche, cupole, sfere, coni, tori…) → `vista.py`
+  (linee nascoste esatte) → `progetto.py` (quale misura in quale vista) →
+  `quotatura.py` (impaginazione) → `controllo.py`.
+- **Il controllo decide il verdetto.** Ogni linea, quota ed elemento viene
+  rimisurato sulla mesh; testi sovrapposti, quote mancanti o mesh aperte tolgono il
+  «Disegno pronto» e il motivo sta scritto sul foglio e nella pagina.
+- **Verificato** (2026-12-22): i tre modelli di prova e `input/model.obj` — 4 fogli,
+  pronti, scarto massimo 0,009 mm, circa 14 s; 28 forme base tutte pronte. STEP dalla
+  mesh: 6 solidi validi, errore di volume sotto 1e-7.
+- **Portale:** si trascina il file e il disegno parte. Verdetto, anteprima, PDF, dati
+  del cartiglio. La ricostruzione parametrica resta in «Modalità tecnica».
+- **Tolti** perché sostituiti: `core/drafting/{tavola,patterns,project_script}.py` coi
+  loro test. `layout.py` e `hlr.py` servono solo al TAISER (`cad/make_drawing.py`).
+- **Nuova dipendenza:** `manifold3d` (unione esatta dei corpi).
+
+Limiti dichiarati:
+- Tinkercad esporta curve a segmenti: raggi e diametri sono il cerchio che passa per i
+  vertici, e valgono solo se ci stanno sopra tutti.
+- Lo STEP della mesh è sfaccettato; quello parametrico è in Modalità tecnica.
+- Spigoli sotto 1 mm: disegnati, non quotati, e contati nelle note del foglio.
+- Materiale e tolleranze non sono nel modello 3D: li scrive l'utente nel cartiglio.
+
+Prossimi passi: numero di denti e passo per gli ingranaggi al posto delle coordinate.
 
 ### Aperto sulla web app
 1. **Immagine Docker mai costruita davvero.** FreeCAD conda-forge è stato verificato

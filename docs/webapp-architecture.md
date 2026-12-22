@@ -50,8 +50,8 @@ core/                     GENERICO — nessuna conoscenza del pezzo
                           analisi ad hoc e rilevamento delle ambiguità
   drafting/               motore di disegno: sheet.py (primitive 2D + backend
                           SVG/PDF/DXF), layout.py (cornice, cartiglio, scale
-                          normalizzate, primo diedro), tavola.py (compositore),
-                          hlr.py + project_script.py (proiezione TechDraw)
+                          normalizzate, primo diedro), vista/progetto/quotatura/controllo.py (§3.3),
+                          hlr.py (proiezione TechDraw, solo TAISER)
   compare/                distanza punto-superficie modello ↔ mesh
   provenance/             registro delle quote: misurato / usato / origine / approvazione
   freecad/                runner headless (§4)
@@ -204,7 +204,29 @@ e con «corpi = principale» un prisma perfettamente costruibile resta fuori.
 Elencare fra le omesse una feature che il solido contiene è la stessa bugia di
 tacerne una che non contiene, al contrario.
 
-### 3.3 Due letture della stessa pagina
+### 3.3 La tavola: dalla mesh al PDF, senza ricostruzione
+
+Il job `draw` di `parts/auto/` parte dalla mesh e non aspetta né build né domande
+(`tavola_dal_registro = False`): non usa quote scelte, solo quote misurate, quindi
+non c'è niente da approvare.
+
+| Modulo | Compito |
+|---|---|
+| `core/mesh/pezzi.py` | separa i pezzi, fonde i corpi sovrapposti (`manifold3d`), conta quelli uguali |
+| `core/mesh/misure.py`, `forme.py` | fori, tasche, cupole; sfere, ellissoidi, coni, tori, solidi di rivoluzione |
+| `core/drafting/vista.py` | viste e sezioni con linee nascoste, in primitive (`curve2d.py`) |
+| `core/drafting/progetto.py` | quali viste servono e quale quota va in quale vista |
+| `core/drafting/quotatura.py` | scala, impaginazione, tabelle, cartiglio |
+| `core/drafting/controllo.py` | rimisura tutto sulla mesh e dà il verdetto, `controllo.json` |
+
+Una forma riceve un nome solo se **tutti** i vertici ci stanno sopra; se no resta
+segnalata sul foglio e il disegno non è «pronto». I dati del cartiglio si leggono e si
+scrivono con `GET`/`PUT /runs/{id}/cartiglio`; il job `step` scrive `pezzo.step`.
+
+### 3.4 Due letture della stessa pagina
+
+> Dalla FASE 14 la lettura normale è: file, verdetto, anteprima, PDF, cartiglio. Quel
+> che segue descrive il riepilogo della ricostruzione, ora in Modalità tecnica.
 
 Il rigore ha un costo di comprensibilità e il progetto lo aveva pagato tutto in
 una volta: sette pannelli numerati, sette pulsanti «Esegui» in un ordine da

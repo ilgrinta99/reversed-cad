@@ -4,7 +4,7 @@
 E' l'unico modulo di `core/drafting/` che importa FreeCAD, ed e' voluto: la
 geometria proiettata la calcola l'algoritmo di TechDraw (esatto sui B-rep,
 silhouette comprese), mentre l'impaginazione della tavola e' Python puro e sta in
-`tavola.py`. Fra i due passa un JSON di spigoli 2D, quindi il compositore non ha
+`cad/make_drawing.py`. Fra i due passa un JSON di spigoli 2D, quindi il compositore non ha
 bisogno di FreeCAD e resta testabile ovunque.
 
 Perche' non TechDraw fino in fondo: in modalita' headless TechDraw non disegna le

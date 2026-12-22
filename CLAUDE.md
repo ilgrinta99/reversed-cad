@@ -32,9 +32,8 @@ FreeCAD headless (una volta installato):
 
 ## Web app
 Si carica una mesh (`.obj`, `.stl`, `.ply`, `.wrl`) e si segue tutto dal browser.
-**Non si sceglie il pezzo:** la mesh caricata è l'unica specifica. `core/mesh/` la misura (corpi, patch, quote) e ne
-ricava le ambiguità di *quel* file; le schede di decisione compaiono dopo
-l'analisi, non prima. La pipeline cablata del TAISER resta in `parts/teiser/` e si
+**Non si sceglie il pezzo:** la mesh caricata è l'unica specifica. La tavola parte da
+sola; le schede di decisione servono solo alla ricostruzione parametrica. La pipeline cablata del TAISER resta in `parts/teiser/` e si
 raggiunge indicandone l'id all'API: lancia gli script esistenti puntandoli su una
 cartella di run (vedi `docs/CONVENTIONS.md`, «Percorsi degli script»).
 
@@ -49,24 +48,21 @@ python -m pytest tests/ -q
 - `parts/auto/` è il percorso predefinito e non contiene numeri del pezzo: misura
   la mesh e la ricostruisce con un repertorio dichiarato (prisma, raccordo,
   cavità, cupola, fori anche inclinati, asole, vani rettangolari). Quello che non
-  sa fare lo dichiara come feature non ricostruibile — con posizione e ingombro,
-  e sulle viste della tavola ne disegna il **contorno vero**, non un rettangolo:
-  non lo approssima e non lo tace.
+  sa fare lo dichiara come feature non ricostruibile, con posizione e ingombro:
+  non lo approssima e non lo tace. Vale per la ricostruzione, non per la tavola.
 - La regola non negoziabile qui sopra è codice in `core/provenance/`, non una
   convenzione: una build con quote non misurate né approvate **non parte**.
 - I formati di mesh li dichiara `core/mesh/loader.py`, e da lì li prendono sia
   l'API sia la UI: nessun secondo elenco. Nessuno dei quattro porta un'unità —
   si assumono millimetri — e STL/PLY binario sono in precisione singola.
-- Il motore di disegno è `core/drafting/` e non conosce nessun pezzo: FreeCAD
-  proietta le viste (`project_script.py`, HLR di TechDraw) e ne scrive gli spigoli
-  2D in JSON; impaginazione, quote e i tre formati di uscita sono Python puro.
-  *Cosa* disegnare lo decide chi compone la tavola (`parts/auto/drawing.py`).
-- La pagina ha due letture: quella normale (un pulsante, il riepilogo in italiano
-  di `parts/auto/summary.py`, il 3D, la tavola, quattro file) e quella tecnica
-  dietro l'interruttore — passaggi singoli, tabella delle quote, tutti i file.
-  Il gergo non è stato tolto: è stato messo dietro. Le frasi del riepilogo le
-  scrive il backend, perché le parole con cui si descrive il lavoro sono parte
-  del lavoro.
+- **La tavola nasce dalla mesh, non dalla ricostruzione**: `core/mesh/pezzi.py`,
+  `misure.py`, `forme.py` misurano; `core/drafting/` disegna (`vista`), sceglie le
+  quote (`progetto`), impagina (`quotatura`) e **rimisura tutto** (`controllo`). Se
+  qualcosa non torna il disegno non è «pronto» e il motivo sta sul foglio: mai
+  allargare una tolleranza per far passare il controllo.
+- La pagina normale è: trascina il file, verdetto, anteprima, PDF, cartiglio. Quote,
+  domande e ricostruzione parametrica stanno dietro «Modalità tecnica». Le frasi del
+  riepilogo le scrive il backend (`parts/auto/summary.py`).
 - Architettura e stato: `docs/webapp-architecture.md`.
 
 ## Ambiente
