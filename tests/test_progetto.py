@@ -1,0 +1,67 @@
+"""Che cosa si disegna: ogni misura del pezzo deve finire in una vista che la mostra."""
+
+import pytest
+
+from core.drafting.progetto import progetta
+from core.mesh.misure import rileva
+from tests import solidi as S
+from tests.solidi import cilindro, cubo, topo_da
+
+
+def progetto(solido):
+    return progetta(rileva(solido if not hasattr(solido, "to_mesh64") else topo_da(solido)))
+
+
+def test_una_piastra_forata_sta_in_tre_viste_senza_sezioni():
+    p = progetto(cubo(0, 0, 0, 40, 30, 10) - cilindro(10, 12, -1, 11, 4))
+    assert [v.id for v in p.viste] == ["fronte", "sinistra", "alto"]
+    assert p.scoperti == []
+    assert [e.sigla for v in p.viste for e in v.elementi] == ["F1"]
+    assert next(v for v in p.viste if v.elementi).id == "alto"
+
+
+def test_ogni_livello_compare_in_una_vista_sola():
+    p = progetto(cubo(0, 0, 0, 40, 30, 10) - cubo(25, -1, 4, 41, 31, 11))
+    quote = [(q.asse, round(q.valore, 3)) for v in p.viste for q in v.quote if q.valore > 0]
+    assert sorted(quote) == [(0, 25), (2, 4)]       # gli ingombri sono quote lineari
+    assert sorted((q.asse, q.valore) for v in p.viste for q in v.ingombri) == [(0, 40), (1, 30), (2, 10)]
+
+
+def test_una_tasca_nella_parete_interna_chiama_una_sezione():
+    s = cubo(0, 0, 0, 40, 30, 20) - cubo(3, 3, 3, 37, 27, 21) - cubo(10, 26, 8, 20, 29, 14)
+    p = progetto(s)
+    assert p.scoperti == []
+    con = [v for v in p.viste if any(e.elemento.profondita < 3 for e in v.elementi)]
+    assert len(con) == 1 and con[0].piano is not None and con[0].lettera == "A"
+
+
+def test_un_foro_sul_retro_chiama_la_vista_posteriore():
+    s = cubo(0, 0, 0, 40, 30, 20) - cilindro(0, 0, 0, 5, 3).rotate((90, 0, 0)).translate((12, 31, 9))
+    p = progetto(s)
+    assert "retro" in [v.id for v in p.viste] and p.scoperti == []
+
+
+def test_i_raccordi_si_quotano_una_volta_e_si_contano():
+    import numpy as np
+    r = 5.0
+    def angolo(cx, cy, a):
+        return [(cx + r * np.cos(t), cy + r * np.sin(t)) for t in np.radians(np.linspace(a, a + 90, 9))]
+    f = angolo(35, 25, 0) + angolo(5, 25, 90) + angolo(5, 5, 180) + angolo(35, 5, 270)
+    p = progetto(S.mesh(S.estruso(f, 0, 6)))
+    curve = [c for v in p.viste for c in v.curve]
+    assert [(c.testo, c.quante) for c in curve] == [("R5", 4)]
+    assert p.scoperti == []
+
+
+def test_un_cilindro_ha_il_suo_diametro():
+    p = progetto(S.mesh(S.estruso(S.cerchio(10, 10, 10, 64), 0, 20)))
+    assert [c.testo for v in p.viste for c in v.curve] == ["Ø20"]
+    assert p.scoperti == []
+
+
+def test_una_superficie_libera_si_dichiara_non_quotata():
+    """Un toro: nessuna vista ne spiega la superficie con un raggio."""
+    from manifold3d import CrossSection, Manifold
+    toro = Manifold.revolve(CrossSection.circle(3, 32).translate((10, 0)), 48)
+    p = progetto(cubo(-20, -20, -10, 20, 20, 0) + toro.translate((0, 0, 0)))
+    assert any("superficie curva" in s for s in p.scoperti)

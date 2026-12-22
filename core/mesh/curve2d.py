@@ -24,6 +24,10 @@ RAGGIO_MAX = 5000.0
 #: Una curva tassellata ha passi simili. Un passo interno molto più lungo degli
 #: altri è un lato del pezzo che capita su un cerchio, non un tratto di arco.
 PASSO_IRREGOLARE = 3.2
+LATO_VERO = 5.0
+CORDA = 0.3
+#: Scarto dei vertici da un quarto di ellisse per dichiararlo un raccordo.
+SCARTO_RACCORDO = 0.03
 
 
 def fit_cerchio(P: np.ndarray) -> tuple[float, float, float, float] | None:
@@ -207,7 +211,12 @@ def primitive(P: np.ndarray, chiusa: bool) -> list[dict]:
 
 
 def _corse(P, pezzi):
-    """Raggruppa i pezzi che si susseguono senza spigolo: tre o più sono una curva libera."""
+    """Raggruppa i pezzi che si susseguono senza spigolo.
+
+    Una corsa che è un quarto di ellisse è un raccordo solo, comunque si sia
+    spezzata. Se non lo è, tre o più corde di seguito sono una curva libera, e gli
+    archi restano archi.
+    """
     def direzione(p, fine):
         kind, i, j, arco = p
         if kind == "a":
@@ -218,40 +227,98 @@ def _corse(P, pezzi):
         v = P[j] - P[i]
         return v / max(math.hypot(*v), 1e-12)
 
-    corsa: list = []
+    def corda(p):
+        """Il passo del pezzo: una corda, o la corda media di un arco."""
+        return _lungo(P, p[1], p[2]) / (p[2] - p[1])
+
+    liscie: list[list] = []
     for p in pezzi:
-        if corsa:
-            a, b = direzione(corsa[-1], True), direzione(p, False)
-            liscio = a @ b > math.cos(math.radians(31))
-            # Retta e arco che si raccordano sono due primitive vere; due archi di
-            # raggio diverso, o due corde di seguito, sono una curva sola.
-            stessa = corsa[-1][0] == p[0]
-            if not (liscio and stessa):
-                yield _chiudi(P, corsa)
-                corsa = []
-        corsa.append(p)
-    if corsa:
-        yield _chiudi(P, corsa)
-
-
-def _chiudi(P, corsa) -> list[dict]:
-    if len(corsa) >= 3:
+        if liscie:
+            prima = liscie[-1][-1]
+            liscio = direzione(prima, True) @ direzione(p, False) > math.cos(math.radians(31))
+            l1, l2 = corda(prima), corda(p)
+            # Un lato molto più lungo delle corde accanto è un lato — ma fra briciole
+            # di centesimi il rapporto non dice niente.
+            if liscio and (max(l1, l2) < CORDA or max(l1, l2) < LATO_VERO * min(l1, l2)):
+                liscie[-1].append(p)
+                continue
+        liscie.append([p])
+    for corsa in liscie:
         pts = P[corsa[0][1]:corsa[-1][2] + 1]
-        out = {"t": "p", "pts": pts.tolist()}
-        e = fit_ellisse(pts) if len(pts) >= 8 else None
-        if e and e["scarto"] <= SCARTO_MAX:
-            out["ellisse"] = {k: e[k] for k in ("c", "semi", "ang")}
-        return [out]
-    out = []
-    for kind, i, j, arco in corsa:
-        if kind == "l":
-            out.append({"t": "l", "a": P[i].tolist(), "b": P[j].tolist()})
-        else:
-            c, th = arco
-            a1, a2 = (th[0], th[-1]) if th[-1] > th[0] else (th[-1], th[0])
-            out.append({"t": "a", "c": [c[0], c[1]], "r": c[2],
-                        "a1": math.degrees(a1), "a2": math.degrees(a2)})
-    return out
+        r = raccordo(pts) if len(corsa) > 1 else None
+        if r:
+            yield [{"t": "p", "pts": pts.tolist(), "raccordo": r}]
+            continue
+        e = arco_di_ellisse(pts) if len(corsa) > 1 else None
+        if e:
+            yield [{"t": "p", "pts": pts.tolist(), "arco_ellisse": e}]
+            continue
+        k = 0
+        while k < len(corsa):
+            n = k
+            while n < len(corsa) and corsa[n][0] == "l":
+                n += 1
+            if n - k >= 3:
+                yield [{"t": "p", "pts": P[corsa[k][1]:corsa[n - 1][2] + 1].tolist()}]
+                k = n
+            else:
+                yield _pezzo(P, corsa[k])
+                k += 1
+
+
+def raccordo(P: np.ndarray) -> tuple[float, float] | None:
+    """I semiassi, se la polilinea è un quarto di ellisse fra due lati ad angolo retto.
+
+    Tinkercad scala i raccordi insieme al pezzo: escono ellittici. I semiassi sono
+    l'ingombro della curva, e si dichiarano solo se tutti i vertici ci stanno sopra.
+    """
+    d = np.abs(P[-1] - P[0])
+    if d.min() < 0.05 or len(P) < 4:
+        return None
+    lo, hi = P.min(0), P.max(0)
+    if (np.abs((hi - lo) - d) > 6e-3).any():
+        return None
+    for cx in (lo[0], hi[0]):
+        for cy in (lo[1], hi[1]):
+            q = (P - (cx, cy)) / d
+            if np.abs(np.hypot(q[:, 0], q[:, 1]) - 1).max() * d.max() < SCARTO_RACCORDO:
+                return float(d[0]), float(d[1])
+    return None
+
+
+def arco_di_ellisse(P: np.ndarray) -> tuple[float, float] | None:
+    """I semiassi dell'ellisse ad assi dritti su cui stanno tutti i punti di un arco."""
+    if len(P) < 8:
+        return None
+    o = P.mean(axis=0)
+    k = float(np.abs(P - o).max())
+    Q = (P - o) / k
+    A = np.c_[Q ** 2, Q]
+    sol, _, rango, _ = np.linalg.lstsq(A, np.ones(len(Q)), rcond=1e-10)
+    q = sol[:2]
+    if rango < 4 or (q == 0).any():
+        return None
+    c = -sol[2:] / (2 * q)
+    s = (1 + (q * c * c).sum()) / q
+    if (s <= 0).any():
+        return None
+    v = Q - c
+    scarto = np.abs((v ** 2 / s).sum(1) - 1) / (2 * np.linalg.norm(v / s, axis=1))
+    giro = np.unwrap(np.arctan2(v[:, 1] / math.sqrt(s[1]), v[:, 0] / math.sqrt(s[0])))
+    # Un arco corto sta su mille ellissi: sotto i 40° i semiassi non si leggono.
+    if scarto.max() * k > SCARTO_RACCORDO / 3 or abs(giro[-1] - giro[0]) < math.radians(40):
+        return None
+    return float(math.sqrt(s[0]) * k), float(math.sqrt(s[1]) * k)
+
+
+def _pezzo(P, pezzo) -> list[dict]:
+    kind, i, j, arco = pezzo
+    if kind == "l":
+        return [{"t": "l", "a": P[i].tolist(), "b": P[j].tolist()}]
+    c, th = arco
+    a1, a2 = (th[0], th[-1]) if th[-1] > th[0] else (th[-1], th[0])
+    return [{"t": "a", "c": [c[0], c[1]], "r": c[2],
+             "a1": math.degrees(a1), "a2": math.degrees(a2)}]
 
 
 def punti_ellisse(p: dict, n: int = 96) -> list[tuple[float, float]]:

@@ -27,6 +27,14 @@ STILI = {
     # Geometria di confronto, non del modello: il profilo vero della mesh.
     # Su layer proprio, cosi' in CAD si spegne con un clic.
     'riferimento':((0.80, 0.25, 0.15), 0.18, (1.2, 0.8), 'RIFERIMENTO', 30),
+    # Stili della tavola quotata dalla mesh: gruppo di linee 0,35 / 0,18 (ISO 128),
+    # tutto nero. Un disegno di officina si stampa in bianco e nero.
+    'spigolo':   ((0, 0, 0),       0.35, None,          'CONTORNO',  7),
+    'coperto':   ((0.35,) * 3,     0.18, (1.6, 0.8),    'NASCOSTO',  8),
+    'mezzeria':  ((0, 0, 0),       0.13, (4.0, 0.8, 0.6, 0.8), 'ASSI', 1),
+    'traccia':   ((0, 0, 0),       0.35, (6.0, 1.2, 1.0, 1.2), 'ASSI', 1),
+    'misura':    ((0, 0, 0),       0.13, None,          'QUOTE',     5),
+    'campitura': ((0.45,) * 3,     0.13, None,          'SEZIONE',   9),
     # Impronta di una superficie che la mesh ha e il modello no. Non e' geometria
     # del modello ne' profilo della mesh: e' la dichiarazione di un'assenza, e ha
     # un colore e un layer che non si confondono con nessuna delle due.
@@ -34,6 +42,27 @@ STILI = {
 }
 ALTEZZA_TESTO = 2.5          # mm
 FRECCIA_L, FRECCIA_W = 3.0, 1.0
+
+# Larghezze di Helvetica (AFM Adobe), in millesimi del corpo. Il PDF usa il font
+# base senza incorporarlo: la larghezza di un testo non si puo' indovinare con una
+# media, o le quote centrate non sono centrate e i testi si toccano.
+_AFM = {' ': 278, '!': 278, '"': 355, '#': 556, '%': 889, '&': 667, "'": 191, '(': 333, ')': 333,
+        '*': 389, '+': 584, ',': 278, '-': 333, '.': 278, '/': 278, ':': 278, ';': 278, '<': 584,
+        '=': 584, '>': 584, '@': 1015, 'I': 278, 'J': 500, 'M': 833, 'W': 944, 'f': 278, 'i': 222,
+        'j': 222, 'l': 222, 'm': 833, 'r': 333, 't': 278, 'w': 722, u'Ø': 778, u'×': 584, u'°': 400,
+        u'±': 584, u'²': 333, u'³': 333, u'·': 278, u'’': 222, u'—': 1000, u'ì': 278, u'•': 350}
+_AFM.update({c: 667 for c in 'ABEKPSVXY'})
+_AFM.update({c: 722 for c in 'CDHNRU'})
+_AFM.update({c: 778 for c in 'GOQ'})
+_AFM.update({c: 611 for c in 'FTZ'})
+_AFM.update({c: 500 for c in 'ckssvxyz'})
+
+
+def larghezza_testo(s, h, grassetto=False):
+    """Larghezza in mm di una riga di Helvetica alta `h`."""
+    for k, v in TRANSLITTERA.items():
+        s = s.replace(k, v)
+    return h * sum(_AFM.get(c, 556) for c in s) / 1000.0 * (1.07 if grassetto else 1.0)
 
 
 class Foglio(object):
@@ -251,7 +280,7 @@ def _arco_bezier(cx, cy, r, a1, a2):
 TRANSLITTERA = {
     u'↔': '<->', u'→': '->', u'←': '<-',
     u'≤': '<=', u'≥': '>=', u'≠': '!=',
-    u'±': '+/-', u'≈': '~', u'×': 'x',
+    u'≈': '~',
 }
 
 
@@ -312,11 +341,10 @@ def scrivi_pdf(fogli, path, titolo='Disegno'):
             key = (st[0], st[1], st[2])
             if pr[0] == 'text':
                 _, x, y, s, hh, anc, rot, _, bold = pr
-                wtxt = 0.52 * hh * len(s)
+                wtxt = larghezza_testo(s, hh, bold)
                 ox = {'start': 0.0, 'middle': -wtxt / 2.0, 'end': -wtxt}[anc]
-                oy = -hh * 0.35
                 a = math.radians(rot); ca, sa = math.cos(a), math.sin(a)
-                px, py = x + ox * ca - oy * sa, y + ox * sa + oy * ca
+                px, py = x + ox * ca, y + ox * sa
                 c.append('BT /%s %g Tf %.3f %.3f %.3f rg %.4f %.4f %.4f %.4f %.3f %.3f Tm (%s) Tj ET'
                          % ('F2' if bold else 'F1', hh * MM, st[0][0], st[0][1], st[0][2],
                             ca, sa, -sa, ca, px * MM, py * MM,

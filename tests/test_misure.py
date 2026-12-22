@@ -175,3 +175,41 @@ def test_un_dettaglio_piu_corto_di_un_millimetro_si_conta_ma_non_si_quota():
     m = rileva(topo_da(cubo(0, 0, 0, 40, 30, 10) - cubo(20, -1, 9.3, 20.7, 0.6, 11)))
     assert livelli(m, 0) == [0, 40] and livelli(m, 2) == [0, 10]
     assert m.minuti > 0
+
+
+def test_una_cupola_non_sferica_si_quota_per_punti():
+    """Il profilo si dà alle varie altezze, tagliando la mesh: nessuna formula presunta."""
+    from manifold3d import Manifold
+    s = Manifold.sphere(1, 96).scale((20, 10, 8)).translate((25, 25, 5))
+    m = rileva(topo_da(cubo(0, 0, 0, 50, 50, 5) + s.trim_by_plane((0, 0, 1), 4)))
+    e = m.elementi[0]
+    assert e.tipo == "cupola" and e.profilo == "profilo per punti"
+    h, l, w = e.punti[3]
+    k = (1 - (h / 8) ** 2) ** 0.5
+    assert (l, w) == pytest.approx((40 * k, 20 * k), abs=0.06)
+    assert e.punti[0][0] == 0 and e.punti[-1] == (pytest.approx(8, abs=1e-6), 0, 0)
+
+
+def test_il_bordo_arrotondato_di_un_perno_non_passa_sotto_silenzio():
+    from manifold3d import CrossSection, Manifold
+    giro = [(0, 0), (4, 0), (4, 5)] + [(3 + np.cos(a), 5 + np.sin(a))
+                                      for a in np.linspace(0.2, np.pi / 2, 8)] + [(0, 6)]
+    perno = Manifold.revolve(CrossSection([giro]), 48)
+    m = rileva(topo_da(cubo(-10, -10, -5, 10, 10, 0) + perno))
+    e = m.elementi[0]
+    assert e.tipo == "rilievo" and e.profondita == pytest.approx(6) and e.libera > 1
+
+
+def test_la_bocca_sagomata_nel_fondo_di_una_tasca_non_ripete_la_profondita():
+    elle = cubo(12, 12, -1, 25, 14, 11) + cubo(12, 12, -1, 14, 18, 11)
+    m = rileva(topo_da(cubo(0, 0, 0, 40, 30, 10) - cubo(10, 10, 7, 30, 20, 11) - elle))
+    assert livelli(m, 2) == [0, 10]
+
+
+def test_i_fori_in_una_cupola_non_ne_sporcano_il_profilo():
+    from manifold3d import Manifold
+    s = Manifold.sphere(1, 96).scale((20, 10, 8)).translate((25, 25, 5)).trim_by_plane((0, 0, 1), 4)
+    m = rileva(topo_da(cubo(0, 0, 0, 50, 50, 5) + s - cilindro(33, 25, -1, 20, 1.5)))
+    c = next(e for e in m.elementi if e.tipo == "cupola")
+    assert c.profilo == "profilo per punti"
+    assert len(m.elementi) == 2

@@ -1,0 +1,549 @@
+"""Che cosa disegnare di un pezzo: quali viste, e quale misura in quale vista.
+
+La regola è una sola: **ogni misura deve stare in una vista che la mostra, e in una
+sola**. Le viste non si scelgono da una lista fissa: si parte dalle tre principali
+e si aggiungono viste e sezioni finché c'è qualcosa che non si vede. Quello che
+resta fuori comunque non sparisce: esce in `scoperti`, e la tavola non è pronta.
+
+Qui non si disegna niente e non si sa niente di fogli: `quotatura.py` impagina.
+"""
+
+from __future__ import annotations
+
+import math
+from dataclasses import dataclass, field
+from decimal import ROUND_HALF_UP, Decimal
+
+import numpy as np
+
+from core.drafting.vista import DIREZIONI, Ripresa, punti_primitiva
+from core.mesh.misure import STESSO, Elemento, Misure
+
+NOMI = {
+    "fronte": "VISTA FRONTALE", "retro": "VISTA POSTERIORE",
+    "sinistra": "VISTA DA SINISTRA", "destra": "VISTA DA DESTRA",
+    "alto": "VISTA DALL'ALTO", "basso": "VISTA DAL BASSO",
+}
+PRINCIPALI = ("fronte", "sinistra", "alto")
+#: Oltre questo numero le linee nascoste confondono: al loro posto parlano le sezioni.
+NASCOSTE_MAX = 24
+#: Quante viste oltre alle tre principali, al massimo.
+EXTRA_MAX = 9
+#: Un livello è mostrato da una linea lunga almeno così.
+LINEA_MINIMA = 0.3
+SIGLE = {"foro": "F", "tasca": "T", "rilievo": "R", "cupola": "C"}
+
+
+@dataclass
+class QuotaCoordinata:
+    asse: int
+    valore: float                 # coordinata del pezzo, dall'angolo
+    su: float                     # posizione sull'asse della vista
+    da: float                     # estremo più basso della linea quotata, in vista
+    a: float
+    scarto: float = 0.0
+
+
+@dataclass
+class Siglato:
+    sigla: str
+    elemento: Elemento
+    contorno: np.ndarray          # bocca, in coordinate vista
+    centro: np.ndarray
+
+
+@dataclass
+class CurvaQuotata:
+    testo: str
+    quante: int
+    punto: np.ndarray             # dove punta la freccia
+    verso: np.ndarray             # direzione uscente dalla curva
+    centro: np.ndarray | None = None
+    raggio: float = 0.0
+
+
+@dataclass
+class VistaQuotata:
+    id: str
+    nome: str
+    u: tuple
+    w: tuple
+    piano: float | None = None
+    lettera: str = ""
+    disegno: dict = field(default_factory=dict)
+    quote_x: list[QuotaCoordinata] = field(default_factory=list)
+    quote_y: list[QuotaCoordinata] = field(default_factory=list)
+    ingombri: list[QuotaCoordinata] = field(default_factory=list)
+    elementi: list[Siglato] = field(default_factory=list)
+    curve: list[CurvaQuotata] = field(default_factory=list)
+    tracce: list[tuple] = field(default_factory=list)     # (lettera, orizzontale, quota, verso)
+
+    @property
+    def quote(self) -> list[QuotaCoordinata]:
+        return self.quote_x + self.quote_y
+
+    @property
+    def assi(self) -> tuple[int, int]:
+        return int(np.abs(self.u).argmax()), int(np.abs(self.w).argmax())
+
+
+@dataclass
+class Progetto:
+    misure: Misure
+    viste: list[VistaQuotata]
+    iso: dict
+    scoperti: list[str]
+
+
+def numero(v: float) -> str:
+    """Due decimali, virgola, senza zeri in coda. Arrotonda per eccesso a metà."""
+    d = Decimal(repr(round(float(v), 4))).quantize(Decimal("0.01"), ROUND_HALF_UP)
+    s = format(d, "f").rstrip("0").rstrip(".")
+    return "0" if s in ("-0", "") else s.replace(".", ",")
+
+
+# -------------------------------------------------------------------- progetto
+
+
+class _Candidata:
+    def __init__(self, m: Misure, id_: str, piano: float | None = None):
+        self.id, self.piano = id_, piano
+        self.u, self.w = DIREZIONI[id_]
+        self.ripresa = Ripresa(m.topo, self.u, self.w, piano)
+        self.vede = {i for i, e in enumerate(m.elementi)
+                     if any(self.ripresa.vede(b) for b in e.bocche)}
+        self._disegno = None
+        self._livelli = None
+
+    def disegno(self) -> dict:
+        if self._disegno is None:
+            self._disegno = self.ripresa.disegno()
+        return self._disegno
+
+    def livelli(self, m: Misure) -> dict[int, tuple[float, float, float]]:
+        """indice del livello -> (posizione in vista, estremo basso, estremo alto)."""
+        if self._livelli is None:
+            self._livelli = _livelli_in_vista(m, self.disegno(), self.u, self.w)
+        return self._livelli
+
+
+def progetta(m: Misure) -> Progetto:
+    esterne = {k: _Candidata(m, k) for k in PRINCIPALI}
+    scelte = [esterne[k] for k in PRINCIPALI]
+    da_quotare = {i for i, l in enumerate(m.livelli) if not _estremo(m, l)}
+
+    def mancano():
+        visti = set().union(*(c.vede for c in scelte))
+        quotati = set().union(*(set(c.livelli(m)) for c in scelte))
+        return set(range(len(m.elementi))) - visti, da_quotare - quotati
+
+    elementi, livelli = mancano()
+    # Una cavità si mostra in sezione anche se dall'alto si vede già tutta: lo
+    # spessore del fondo e delle pareti si legge solo lì.
+    tasche = [e for e in m.elementi if e.tipo == "tasca" and len(e.facce) > 4
+              and e.profondita > 0.4 * float((m.topo.alto - m.topo.basso) @ np.abs(e.n))]
+    if tasche:
+        grande = max(tasche, key=lambda e: e.forma.get("l", 0) * e.forma.get("w", 0))
+        dir_ = "fronte" if abs(grande.n[1]) < 0.5 else "sinistra"
+        scelte.append(_sezione(m, dir_, elementi, grande.centro))
+        elementi, livelli = mancano()
+
+    while (elementi or livelli) and len(scelte) < len(PRINCIPALI) + EXTRA_MAX:
+        for k in DIREZIONI:
+            if k != "iso" and k not in esterne:
+                esterne[k] = _Candidata(m, k)
+        prove = [c for k, c in esterne.items() if c not in scelte]
+        prove += [s for k in DIREZIONI if k != "iso" and (s := _sezione(m, k, elementi)) is not None]
+
+        def valore(c):
+            presi = len(c.vede & elementi)
+            # Il disegno di una sezione costa: si fa solo se serve a decidere.
+            liv = len(set(c.livelli(m)) & livelli) if livelli else 0
+            return 3 * presi + liv + (0.5 if c.piano is None else 0.0)
+        migliore = max(prove, key=valore)
+        if valore(migliore) < 1:
+            break
+        scelte.append(migliore)
+        elementi, livelli = mancano()
+
+    viste = _assegna(m, scelte)
+    scoperti = [f"{_nome_elemento(m.elementi[i])} in {_posizione(m.elementi[i].centro)}: "
+                "nessuna vista ne mostra la bocca" for i in sorted(elementi)]
+    scoperti += [f"spigolo a {'XYZ'[m.livelli[i].asse]} {numero(m.livelli[i].valore)}: "
+                 "nessuna vista lo mostra" for i in sorted(livelli)]
+    scoperti += _curve_non_spiegate(m, viste)
+    scoperti += [f"{_nome_elemento(e)} in {_posizione(e.centro)}: {numero(e.libera)} mm² di "
+                 "superficie curva senza quota" for e in m.elementi if e.libera]
+    scoperti += [f"cupola in {_posizione(e.centro)}: superficie curva libera, quotata solo "
+                 "nell'ingombro" for e in m.elementi if e.tipo == "cupola" and not e.profilo]
+    iso = Ripresa(m.topo, *DIREZIONI["iso"]).disegno(nascosti=False)
+    return Progetto(m, viste, iso, scoperti)
+
+
+def _estremo(m, l) -> bool:
+    return min(abs(l.valore - m.topo.basso[l.asse]), abs(l.valore - m.topo.alto[l.asse])) < STESSO
+
+
+def _sezione(m: Misure, dir_: str, elementi: set[int], punto=None) -> _Candidata | None:
+    """La sezione che da quella direzione mostra più elementi mancanti.
+
+    I piani candidati cadono a metà fra due livelli, mai sopra una faccia: un taglio
+    a filo di una parete mostrerebbe un pezzo che non esiste.
+    """
+    u, w = DIREZIONI[dir_]
+    n = np.cross(u, w).astype(float)
+    k = int(np.abs(n).argmax())
+    quote = sorted({l.valore for l in m.livelli if l.asse == k}
+                   | {float(b.centro[k]) for e in m.elementi for b in e.bocche
+                      if abs(b.n[k]) > 0.9})
+    mezzi = [(a + b) / 2 for a, b in zip(quote, quote[1:]) if b - a > 0.2]
+    if not mezzi:
+        return None
+    centro = float((m.topo.alto[k] + m.topo.basso[k]) / 2)
+    if punto is not None:
+        centro = float(punto[k])
+    largo = {q: b - a for q, a, b in zip([(a + b) / 2 for a, b in zip(quote, quote[1:])],
+                                         quote, quote[1:])}
+    if elementi:
+        prove = []
+        for q in mezzi:
+            r = Ripresa(m.topo, u, w, q * n[k])
+            presi = sum(any(r.vede(b) for b in m.elementi[i].bocche) for i in elementi)
+            prove.append((presi, largo[q], -abs(q - centro), q))
+        q = max(prove)[-1]
+    else:
+        q = min(mezzi, key=lambda q: abs(q - centro) - 0.5 * largo[q])
+    return _Candidata(m, dir_, q * n[k])
+
+
+def _livelli_in_vista(m, disegno, u, w):
+    out: dict[int, tuple[float, float, float]] = {}
+    lati = [p for p in disegno["visibili"] if p["t"] == "l"]
+    if not lati:
+        return out
+    A = np.array([p["a"] for p in lati])
+    B = np.array([p["b"] for p in lati])
+    for asse_v, dir_ in ((0, u), (1, w)):
+        k = int(np.abs(dir_).argmax())
+        segno = 1.0 if dir_[k] > 0 else -1.0
+        dritte = np.abs(A[:, asse_v] - B[:, asse_v]) < STESSO
+        for i, l in enumerate(m.livelli):
+            if l.asse != k:
+                continue
+            v = l.valore * segno
+            su = dritte & (np.abs((A + B)[:, asse_v] / 2 - v) < STESSO)
+            altro = 1 - asse_v
+            lungo = np.abs(A - B)[:, altro]
+            if su.any() and lungo[su].max() >= LINEA_MINIMA:
+                lo = np.minimum(A, B)[su, altro]
+                hi = np.maximum(A, B)[su, altro]
+                j = int(lungo[su].argmax())
+                out[i] = (v, float(lo[j]), float(hi[j]))
+                continue
+            # Estremo di uno spigolo obliquo: la quota va a quel punto.
+            for P in (A, B):
+                vicini = ~dritte & (np.abs(P[:, asse_v] - v) < STESSO)
+                if vicini.any():
+                    y = float(P[vicini, altro].min())
+                    out.setdefault(i, (v, y, y))
+    return out
+
+
+def _assegna(m: Misure, scelte: list[_Candidata]) -> list[VistaQuotata]:
+    viste = []
+    lettere = iter("ABCDEFGHJKLMNPQRSTUVWXYZ")
+    for c in scelte:
+        lettera = next(lettere) if c.piano is not None else ""
+        d = dict(c.disegno())
+        if len(d["nascosti"]) > NASCOSTE_MAX:
+            d["nascosti"] = []
+        viste.append(VistaQuotata(
+            id=c.id if c.piano is None else f"sezione_{lettera}",
+            nome=NOMI[c.id] if c.piano is None else f"SEZIONE {lettera}-{lettera}",
+            u=c.u, w=c.w, piano=c.piano, lettera=lettera, disegno=d))
+    _ingombri(m, viste)
+    _coordinate(m, scelte, viste)
+    _sigle(m, scelte, viste)
+    _curve(m, scelte, viste)
+    _tracce(viste)
+    # Una vista aggiunta che alla fine non porta niente non serve a nessuno.
+    return [v for v in viste if v.id in PRINCIPALI or v.quote or v.elementi or v.curve
+            or v.piano is not None]
+
+
+def _ingombri(m, viste):
+    per_id = {v.id: v for v in viste}
+    for k, id_ in ((0, "fronte"), (2, "fronte"), (1, "alto")):
+        v = per_id[id_]
+        x0, y0, x1, y1 = v.disegno["bbox"]
+        lungo = float(m.topo.alto[k] - m.topo.basso[k])
+        v.ingombri.append(QuotaCoordinata(k, lungo, 0.0, x0 if k == 0 else y0, x1 if k == 0 else y1))
+
+
+def _coordinate(m, scelte, viste):
+    for i, l in enumerate(m.livelli):
+        if _estremo(m, l):
+            continue
+        prove = [(c.livelli(m)[i], v) for c, v in zip(scelte, viste) if i in c.livelli(m)]
+        if not prove:
+            continue
+        # La linea più lunga; a parità di leggibilità, nelle viste principali.
+        (su, da, a), v = max(prove, key=lambda x: (x[0][2] - x[0][1])
+                             * (1.6 if x[1].piano is None else 1.0))
+        q = QuotaCoordinata(l.asse, l.valore, su, da, a, l.scarto)
+        (v.quote_x if v.assi[0] == l.asse else v.quote_y).append(q)
+    for v in viste:
+        for quote, dir_ in ((v.quote_x, v.u), (v.quote_y, v.w)):
+            if quote:
+                # Una coordinata si legge da uno zero, e lo zero sta in quella vista.
+                k = int(np.abs(dir_).argmax())
+                x0, y0, x1, y1 = v.disegno["bbox"]
+                zero = (x0 if dir_[k] > 0 else x1) if quote is v.quote_x else (y0 if dir_[k] > 0 else y1)
+                quote.append(QuotaCoordinata(k, 0.0, zero, y0 if quote is v.quote_x else x0,
+                                             y0 if quote is v.quote_x else x0))
+                quote.sort(key=lambda q: q.su)
+
+
+def _sigle(m, scelte, viste):
+    contati: dict[str, int] = {}
+    presi: set[int] = set()
+    for c, v in zip(scelte, viste):
+        M = c.ripresa.M
+        qui = []
+        for i in sorted(c.vede - presi):
+            e = m.elementi[i]
+            b = next(b for b in e.bocche if c.ripresa.vede(b))
+            # Meglio una vista che la guarda di fronte, se fra le scelte c'è.
+            if b.n @ M[2] < 0.99 and any(
+                    i in d.vede and any(x.n @ d.ripresa.M[2] > 0.99 for x in e.bocche)
+                    for d in scelte):
+                continue
+            presi.add(i)
+            e.bocche.remove(b)
+            e.bocche.insert(0, b)
+            P = b.anello @ M.T
+            qui.append((i, e, P[:, :2], (b.centro @ M.T)[:2]))
+        qui.sort(key=lambda x: (SIGLE[x[1].tipo], -round(x[3][1], 1), round(x[3][0], 1)))
+        for i, e, P, centro in qui:
+            s = SIGLE[e.tipo]
+            contati[s] = contati.get(s, 0) + 1
+            v.elementi.append(Siglato(f"{s}{contati[s]}", e, P, centro))
+
+
+# ---------------------------------------------------------------------- curve
+
+
+def _curve(m, scelte, viste):
+    """Raggi, diametri e raccordi dei contorni che non sono di un elemento."""
+    fatte: list[tuple[int, np.ndarray]] = []
+    for c, v in zip(scelte, viste):
+        M = c.ripresa.M
+        lati = _lati_degli_elementi(m, M)
+        k = int(np.abs(M[2]).argmax())
+        gruppi: dict[str, list] = {}
+        spiegate = []
+        for p in v.disegno["visibili"]:
+            if p["t"] == "l":
+                continue
+            P = punti_primitiva(p)
+            if _su_segmenti(P, lati, 0.03):
+                continue
+            testo = _testo_curva(p)
+            if testo is None:
+                continue
+            spiegate.append(P)
+            mezzo = P[len(P) // 2]
+            # Lo stesso raccordo visto da davanti, da dietro e in sezione è uno.
+            posto = np.abs((P[0] + P[-1]) / 2 @ M[:2])
+            if any(q == k and np.abs(posto - x).max() < 0.5 for q, x in fatte):
+                continue
+            fatte.append((k, posto))
+            corda = P[-1] - P[0]
+            centro = np.array(p["c"]) if "c" in p else mezzo - _fuori(P)
+            verso = mezzo - centro
+            n = np.linalg.norm(verso)
+            verso = verso / n if n > 1e-9 else np.array([-corda[1], corda[0]])
+            gruppi.setdefault(testo, []).append((mezzo, verso, centro, p.get("r", 0.0)))
+        for testo, g in gruppi.items():
+            x0, y0, x1, y1 = v.disegno["bbox"]
+            meta = np.array([(x0 + x1) / 2, (y0 + y1) / 2])
+            # Si quota quello più in fuori: il richiamo non attraversa il pezzo.
+            mezzo, verso, centro, r = max(g, key=lambda x: (x[0] - meta) @ x[1])
+            v.curve.append(CurvaQuotata(testo, len(g), mezzo, verso, centro, r))
+        v.disegno["curve_spiegate"] = [P.tolist() for P in spiegate]
+
+
+def _fuori(P) -> np.ndarray:
+    """Verso della convessità di una polilinea: dalla corda al suo punto di mezzo."""
+    d = P[len(P) // 2] - (P[0] + P[-1]) / 2
+    n = np.linalg.norm(d)
+    return d / n if n > 1e-9 else np.array([0.0, 1.0])
+
+
+def _testo_curva(p) -> str | None:
+    if p["t"] == "c":
+        return "Ø" + numero(2 * p["r"])
+    if p["t"] == "a":
+        return "R" + numero(p["r"])
+    if p["t"] == "e":
+        a, b = p["semi"]
+        return f"ellisse {numero(2 * a)}×{numero(2 * b)}"
+    r = p.get("raccordo") or p.get("arco_ellisse")
+    if r is None:
+        return None
+    a, b = r
+    if abs(a - b) < 0.02:
+        return "R" + numero((a + b) / 2)
+    return ("racc. " if "raccordo" in p else "arco ell. ") + f"{numero(a)}×{numero(b)}"
+
+
+def _lati_degli_elementi(m, M) -> np.ndarray:
+    fuori = []
+    t = m.topo
+    for e in m.elementi:
+        F = t.F[e.facce]
+        for i, j in ((0, 1), (1, 2), (2, 0)):
+            fuori.append(np.hstack([t.V[F[:, i]] @ M[:2].T, t.V[F[:, j]] @ M[:2].T]))
+        for b in e.bocche:
+            P = b.anello @ M[:2].T
+            fuori.append(np.hstack([P, np.roll(P, -1, axis=0)]))
+    return np.vstack(fuori) if fuori else np.zeros((0, 4))
+
+
+def _su_segmenti(P, S, tol) -> bool:
+    if len(S) == 0:
+        return False
+    lo, hi = P.min(0) - tol, P.max(0) + tol
+    vicini = (np.minimum(S[:, :2], S[:, 2:]) <= hi).all(1) & (np.maximum(S[:, :2], S[:, 2:]) >= lo).all(1)
+    S = S[vicini]
+    if len(S) == 0:
+        return False
+    A, v = S[:, :2], S[:, 2:] - S[:, :2]
+    s = np.clip(((P[:, None] - A[None]) * v[None]).sum(2)
+                / np.maximum((v * v).sum(1), 1e-300)[None], 0, 1)
+    d = np.linalg.norm(P[:, None] - A[None] - v[None] * s[:, :, None], axis=2).min(1)
+    return bool((d < tol).mean() > 0.9)
+
+
+def _curve_non_spiegate(m, viste) -> list[str]:
+    """Le superfici curve che nessun raggio quotato racconta.
+
+    Un vertice è spiegato se in una vista cade su una curva quotata: l'arco di un
+    raccordo in profilo spiega tutto il raccordo, non solo il punto in cui si vede.
+    """
+    out = []
+    for c in m.curve:
+        resta = np.ones(len(c.vertici), bool)
+        for v in viste:
+            from core.drafting.vista import riferimento
+            Q = c.vertici @ riferimento(v.u, v.w)[:2].T
+            for P in v.disegno.get("curve_spiegate", ()):
+                P = np.array(P)
+                S = np.hstack([P[:-1], P[1:]])
+                k = np.nonzero(resta)[0]
+                if len(k) == 0:
+                    break
+                A, d = S[:, :2], S[:, 2:] - S[:, :2]
+                s = np.clip(((Q[k][:, None] - A[None]) * d[None]).sum(2)
+                            / np.maximum((d * d).sum(1), 1e-300)[None], 0, 1)
+                dist = np.linalg.norm(Q[k][:, None] - A[None] - d[None] * s[:, :, None], axis=2).min(1)
+                resta[k[dist < 0.03]] = False
+        quota = float(resta.mean())
+        if quota > 0.02:
+            p = c.vertici[resta].mean(0)
+            out.append(f"superficie curva attorno a {_posizione(p)}, {numero(c.area * quota)} mm² "
+                       "circa: nessun raggio la descrive")
+    return out
+
+
+# --------------------------------------------------------------------- tracce
+
+
+def _tracce(viste):
+    """Dove si legge il piano di una sezione: la prima vista che lo vede di taglio."""
+    for s in viste:
+        if s.piano is None:
+            continue
+        n = np.cross(s.u, s.w).astype(float)
+        k = int(np.abs(n).argmax())
+        quota = s.piano * n[k]                 # coordinata del pezzo
+        ordine = ("alto", "fronte", "sinistra") if k != 2 else ("fronte", "sinistra")
+        for id_ in ordine:
+            v = next(v for v in viste if v.id == id_)
+            if k in v.assi:
+                orizz = v.assi[1] == k
+                d = (v.w if orizz else v.u)[k]
+                v.tracce.append((s.lettera, orizz, quota * d, -1 if n[k] * d > 0 else 1))
+                break
+
+
+# --------------------------------------------------------------------- parole
+
+
+def _nome_elemento(e: Elemento) -> str:
+    f = e.forma["t"]
+    if e.tipo == "foro":
+        base = {"cerchio": "foro", "ellisse": "foro ellittico", "rettangolo": "foro rettangolare",
+                "asola": "asola", "sagoma": "apertura sagomata"}[f]
+        return base + (" passante" if e.passante else " cieco")
+    if e.tipo == "tasca":
+        return {"ellisse": "sede ellittica", "rettangolo": "tasca rettangolare",
+                "asola": "tasca ad asola", "sagoma": "tasca sagomata"}.get(f, "tasca")
+    if e.tipo == "rilievo":
+        return {"cerchio": "perno", "ellisse": "perno ellittico"}.get(f, "rilievo")
+    return "cupola"
+
+
+def nome_elemento(e: Elemento) -> str:
+    return _nome_elemento(e)
+
+
+def _posizione(p) -> str:
+    return "X {} Y {} Z {}".format(*(numero(v) for v in p))
+
+
+def misura_elemento(e: Elemento) -> str:
+    f = e.forma
+    if f["t"] == "cerchio":
+        if e.gradini:
+            return " poi ".join(f"Ø{numero(a)}" + (f"→Ø{numero(b)}" if abs(a - b) > STESSO else "")
+                                + f"×{numero(l)}" for a, b, l in e.gradini)
+        return f"Ø{numero(f['d'])}"
+    l, w, ang = f["l"], f["w"], f.get("ang", 0.0)
+    if abs(ang - 90.0) < 0.05:
+        l, w, ang = w, l, 0.0
+    testo = f"{numero(l)}×{numero(w)}"
+    if ang > 0.05 and abs(ang - 180) > 0.05:
+        testo += f" a {numero(ang)}°"
+    elif not e.inclinazione:
+        i, j = [q for q in range(3) if q != int(np.abs(e.n).argmax())]
+        testo += f" ({'XYZ'[i]}×{'XYZ'[j]})"
+    if f.get("r"):
+        testo += f" R{numero(f['r'])}"
+    return testo
+
+
+def profondita_elemento(e: Elemento) -> str:
+    if e.tipo in ("rilievo", "cupola"):
+        testo = "h " + numero(e.profondita)
+    elif e.passante:
+        testo = "pass. " + (f"{numero(e.sbocco[0])}–{numero(e.sbocco[1])}" if e.sbocco
+                            else numero(e.profondita))
+    elif e.fondi:
+        testo = " / ".join(numero(v) for v in e.fondi)
+    else:
+        testo = numero(e.profondita)
+    return testo
+
+
+def nota_elemento(e: Elemento) -> str:
+    if e.inclinazione:
+        n, a = e.n, -e.asse if e.tipo in ("foro", "tasca") else e.asse
+        piano = a - (a @ n) * n
+        k = int(np.abs(piano).argmax())
+        return f"inclinato {numero(e.inclinazione)}° verso {'+' if piano[k] > 0 else '-'}{'XYZ'[k]}"
+    if e.profilo:
+        return e.profilo
+    if e.sbocco:
+        return "sbocco obliquo"
+    return ""

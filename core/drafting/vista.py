@@ -158,81 +158,106 @@ def _complemento(coperti, lunghezza) -> tuple[list, list]:
 
 def proietta(t: Topologia, u, w, *, nascosti: bool = True) -> dict:
     """La vista del pezzo intero."""
-    return _vista(t, riferimento(u, w), None, nascosti)
+    return Ripresa(t, u, w).disegno(nascosti=nascosti)
 
 
 def seziona(t: Topologia, u, w, piano: float) -> dict:
-    """Asporta quel che sta davanti a `n · p = piano` e proietta il resto.
+    """La vista di quel che resta tolto tutto ciò che sta davanti al piano."""
+    return Ripresa(t, u, w, piano).disegno()
 
-    `n` è la direzione verso l'osservatore. Il piano si sposta di qualche decina di
-    nanometri se cade su un vertice: in posizione generica ogni triangolo tagliato
-    dà esattamente un segmento e i contorni si chiudono sempre.
+
+class Ripresa:
+    """Un pezzo guardato da una direzione, intero o tagliato da un piano.
+
+    `piano` è la quota `n · p`, con `n` verso l'osservatore. Se cade su un vertice
+    si sposta di qualche decina di nanometri: in posizione generica ogni triangolo
+    tagliato dà esattamente un segmento e i contorni si chiudono sempre.
     """
-    M = riferimento(u, w)
-    z = np.unique(t.V @ M[2])
-    d = float(piano)
-    for passo in range(200):
-        prova = piano - passo * 3.7e-5
-        if len(z) == 0 or np.abs(z - prova).min() > 1e-5:
-            d = prova
-            break
-    return _vista(t, M, d, False)
 
+    def __init__(self, t: Topologia, u, w, piano: float | None = None):
+        self.t, self.M = t, riferimento(u, w)
+        self.Q = t.V @ self.M.T
+        self.davanti = t.N @ self.M[2] > 1e-6
+        # Chi copre: i triangoli rivolti all'osservatore (tutti, se la mesh è aperta).
+        F, bordo = _coprenti(t, self.Q, self.davanti)
+        self.contorni: list[list[np.ndarray]] = []
+        if piano is not None:
+            z = np.unique(self.Q[:, 2])
+            for passo in range(200):
+                prova = piano - passo * 3.7e-5
+                if len(z) == 0 or np.abs(z - prova).min() > 1e-5:
+                    piano = prova
+                    break
+            F, bordo = _taglia_triangoli(F, bordo, piano)
+            self.contorni = _contorni(t, self.Q, piano)
+        self.piano = piano
+        self.cop = _Coperture(F, bordo)
 
-def _vista(t: Topologia, M: np.ndarray, piano: float | None, nascosti: bool) -> dict:
-    Q = t.V @ M.T
-    verso = t.N @ M[2]
-    davanti = verso > 1e-6
+    def vede(self, bocca) -> bool:
+        """La faccia attorno alla bocca di un elemento è in vista, almeno per un terzo.
 
-    # Le linee candidate: spigoli vivi, bordi aperti, contorni apparenti.
-    f1, f2 = t.facce_spigolo[:, 0], t.facce_spigolo[:, 1]
-    # Anche fra facce quasi complanari: su una cupola il colmo è fatto di quelle, e
-    # il profilo ci passa. Su una parete piana i due versi coincidono e non esce niente.
-    apparente = ((t.classe == DOLCE) | (t.classe == PIATTO)) & (davanti[f1] != davanti[f2])
-    linee = (t.classe == VIVO) | (t.classe == BORDO) | apparente
-    A, B = Q[t.spigoli[linee, 0]], Q[t.spigoli[linee, 1]]
+        Non tutt'intorno: una colonnina davanti a una tasca ne copre un lato, e la
+        tasca si riconosce lo stesso. Le sue misure stanno in tabella.
+        """
+        if bocca.n @ self.M[2] < 0.3:
+            return False
+        P = bocca.anello
+        d = np.roll(P, -1, axis=0) - P
+        lung = np.linalg.norm(d, axis=1)
+        fuori = np.cross(bocca.n, d / np.maximum(lung, 1e-12)[:, None])
+        q = (P + d / 2 + 0.05 * fuori) @ self.M.T
+        if self.piano is not None and (q[:, 2] > self.piano).any():
+            return False
+        _, z = self.cop.prima(q[:, :2])
+        ok = np.abs(z - q[:, 2]) < 0.05
+        for corpo in self.contorni:
+            ok &= ~dentro(q[:, :2], corpo)
+        return bool(lung[ok].sum() > 0.35 * lung.sum())
 
-    # Chi copre: i triangoli rivolti all'osservatore (tutti, se la mesh è aperta).
-    F, bordo = _coprenti(t, Q, davanti)
-    contorni: list[list[np.ndarray]] = []
-    if piano is not None:
-        A, B = _taglia_segmenti(A, B, piano)
-        F, bordo = _taglia_triangoli(F, bordo, piano)
-        contorni = _contorni(t, Q, piano)
-    cop = _Coperture(F, bordo)
+    def disegno(self, nascosti: bool = True) -> dict:
+        t, Q, piano, contorni, cop = self.t, self.Q, self.piano, self.contorni, self.cop
+        davanti = self.davanti
+        # Le linee candidate: spigoli vivi, bordi aperti, contorni apparenti. Questi
+        # ultimi anche fra facce quasi complanari: su una cupola il colmo è fatto di
+        # quelle, e il profilo ci passa. Su una parete piana i due versi coincidono.
+        f1, f2 = t.facce_spigolo[:, 0], t.facce_spigolo[:, 1]
+        apparente = ((t.classe == DOLCE) | (t.classe == PIATTO)) & (davanti[f1] != davanti[f2])
+        linee = (t.classe == VIVO) | (t.classe == BORDO) | apparente
+        A, B = Q[t.spigoli[linee, 0]], Q[t.spigoli[linee, 1]]
+        if piano is not None:
+            A, B = _taglia_segmenti(A, B, piano)
+        lungo = np.linalg.norm(B[:, :2] - A[:, :2], axis=1)
+        A, B, lungo = A[lungo > 1e-6], B[lungo > 1e-6], lungo[lungo > 1e-6]
+        coperti = cop.occlusi(A, B)
+        if piano is not None:
+            for i, extra in enumerate(_dietro_il_taglio(A, B, contorni, piano)):
+                coperti[i] += extra
 
-    lungo = np.linalg.norm(B[:, :2] - A[:, :2], axis=1)
-    A, B, lungo = A[lungo > 1e-6], B[lungo > 1e-6], lungo[lungo > 1e-6]
-    coperti = cop.occlusi(A, B)
-    if piano is not None:
-        for i, extra in enumerate(_dietro_il_taglio(A, B, contorni, piano)):
-            coperti[i] += extra
-
-    vis, nas = [], []
-    for a, b, l, c in zip(A, B, lungo, coperti):
-        v, n = _complemento(c, l)
-        vis += [(a + (b - a) * x, a + (b - a) * y) for x, y in v]
-        nas += [(a + (b - a) * x, a + (b - a) * y) for x, y in n]
-    visibili = _senza_giunte(vis, cop, contorni, piano)
-    if contorni:
-        visibili = np.vstack([_segmenti_di_taglio(contorni), visibili])
-    visibili = _unici(visibili)
-    fuori = {
-        "visibili": _in_primitive(visibili),
-        "nascosti": [],
-        "sezione": [p.tolist() for corpo in contorni for p in corpo],
-        "sezione_corpi": [[p.tolist() for p in corpo] for corpo in contorni],
-    }
-    # L'ingombro si prende dai punti della mesh, non dalle curve che li spiegano.
-    tutte = visibili
-    if nascosti and nas:
-        n2 = np.array([[a[0], a[1], b[0], b[1]] for a, b in nas])
-        n2 = _unici(_sottrai(n2, visibili))
-        fuori["nascosti"] = _in_primitive(n2)
-        tutte = np.vstack([visibili, n2])
-    P = tutte.reshape(-1, 2)
-    fuori["bbox"] = [float(v) for v in (*P.min(0), *P.max(0))] if len(P) else [0.0] * 4
-    return fuori
+        vis, nas = [], []
+        for a, b, l, c in zip(A, B, lungo, coperti):
+            v, n = _complemento(c, l)
+            vis += [(a + (b - a) * x, a + (b - a) * y) for x, y in v]
+            nas += [(a + (b - a) * x, a + (b - a) * y) for x, y in n]
+        visibili = _senza_giunte(vis, cop, contorni)
+        if contorni:
+            visibili = np.vstack([_segmenti_di_taglio(contorni), visibili])
+        visibili = _unici(visibili)
+        fuori = {
+            "visibili": _in_primitive(visibili),
+            "nascosti": [],
+            "sezione": [p.tolist() for corpo in contorni for p in corpo],
+            "sezione_corpi": [[p.tolist() for p in corpo] for corpo in contorni],
+        }
+        # L'ingombro si prende dai punti della mesh, non dalle curve che li spiegano.
+        tutte = visibili
+        if nascosti and nas and piano is None:
+            n2 = np.array([[a[0], a[1], b[0], b[1]] for a, b in nas])
+            n2 = _unici(_sottrai(n2, visibili))
+            fuori["nascosti"] = _in_primitive(n2)
+            tutte = np.vstack([visibili, n2])
+        P = tutte.reshape(-1, 2)
+        fuori["bbox"] = [float(v) for v in (*P.min(0), *P.max(0))] if len(P) else [0.0] * 4
+        return fuori
 
 
 def _coprenti(t: Topologia, Q, davanti):
@@ -401,7 +426,7 @@ def _di_fianco(S: np.ndarray, t: float = 0.5) -> tuple[np.ndarray, np.ndarray]:
     return m + n * LATO, m - n * LATO
 
 
-def _senza_giunte(vis, cop: _Coperture, contorni, piano) -> np.ndarray:
+def _senza_giunte(vis, cop: _Coperture, contorni) -> np.ndarray:
     """Toglie le linee che non separano niente.
 
     Dove due corpi sono a filo la mesh ha uno spigolo vero e il pezzo una faccia
@@ -411,11 +436,16 @@ def _senza_giunte(vis, cop: _Coperture, contorni, piano) -> np.ndarray:
         return np.zeros((0, 4))
     S = np.array([[a[0], a[1], b[0], b[1]] for a, b in vis])
     giunta = np.ones(len(S), bool)
-    for t in (0.23, 0.5, 0.79):
-        q1, q2 = _di_fianco(S, t)
+    lati = _di_fianco(S, 0.5), _di_fianco(S, 0.23), _di_fianco(S, 0.79)
+    for tutti1, tutti2 in lati:
+        # Quasi nessuna linea è una giunta: dal secondo giro si guardano solo le altre.
+        resta = np.nonzero(giunta)[0]
+        if len(resta) == 0:
+            break
+        q1, q2 = tutti1[resta], tutti2[resta]
         (c1, z1), (c2, z2) = cop.prima(q1), cop.prima(q2)
         colpiti = (c1 >= 0) & (c2 >= 0)
-        uguale = np.zeros(len(S), bool)
+        uguale = np.zeros(len(resta), bool)
         k = np.nonzero(colpiti)[0]
         if len(k):
             n1, n2 = cop.n[c1[k]], cop.n[c2[k]]
@@ -426,7 +456,7 @@ def _senza_giunte(vis, cop: _Coperture, contorni, piano) -> np.ndarray:
         if contorni:
             for corpo in contorni:
                 uguale &= ~(dentro(q1, corpo) | dentro(q2, corpo))
-        giunta &= uguale
+        giunta[resta] = uguale
     return S[~giunta]
 
 

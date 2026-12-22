@@ -21,9 +21,9 @@ from dataclasses import dataclass, field
 
 import numpy as np
 
-from core.mesh.curve2d import primitive, senza_allineati
+from core.mesh.curve2d import fit_ellisse, primitive, senza_allineati
 from core.mesh.mesh import Mesh
-from core.mesh.patches import fit_paraboloid, fit_sphere
+from core.mesh.patches import fit_sphere
 from core.mesh.topologia import VIVO, Topologia
 
 #: Due coordinate più vicine di così sono la stessa: il file ha tre decimali.
@@ -38,11 +38,11 @@ RIUNITI = 0.05
 DETTAGLIO = 1.0
 #: Scarto massimo di un vertice da un cilindro o da una sfera per dichiararne il raggio.
 SCARTO_CILINDRO = 0.01
-#: Scarto quadratico medio, relativo all'altezza, per nominare la forma di una cupola.
-SCARTO_CUPOLA = 0.01
+#: Quanto il taglio di una cupola può scostarsi da un'ellisse per quotarla per punti.
+SCARTO_TAGLIO = 0.06
 
 
-@dataclass
+@dataclass(eq=False)
 class Bocca:
     """Dove un elemento si affaccia su una faccia piana."""
     centro: np.ndarray
@@ -50,7 +50,7 @@ class Bocca:
     anello: np.ndarray            # (k, 3)
 
 
-@dataclass
+@dataclass(eq=False)
 class Elemento:
     tipo: str                     # foro | tasca | rilievo | cupola
     forma: dict                   # t: cerchio(d) ellisse/rettangolo/asola/sagoma(l, w[, r, ang])
@@ -62,7 +62,9 @@ class Elemento:
     asse: np.ndarray | None = None
     inclinazione: float = 0.0
     sbocco: tuple[float, float] | None = None    # profondità minima e massima, se obliquo
-    profilo: str = ""             # come è fatta la superficie di una cupola
+    profilo: str = ""             # come è fatta la superficie di una cupola; vuoto = libera
+    punti: list[tuple[float, float, float]] = field(default_factory=list)   # (h, l, w)
+    libera: float = 0.0           # mm² di superficie curva che la forma non descrive
     facce: np.ndarray | None = None
 
     @property
@@ -74,7 +76,7 @@ class Elemento:
         return self.bocche[0].n
 
 
-@dataclass
+@dataclass(eq=False)
 class Livello:
     asse: int
     valore: float
@@ -82,7 +84,7 @@ class Livello:
     scarto: float = 0.0           # distanza dello spigolo riunito più lontano
 
 
-@dataclass
+@dataclass(eq=False)
 class Curva:
     """Una superficie curva che non sta in nessun elemento."""
     facce: np.ndarray
@@ -91,7 +93,7 @@ class Curva:
     sfera: tuple[np.ndarray, float] | None = None
 
 
-@dataclass
+@dataclass(eq=False)
 class Misure:
     topo: Topologia
     elementi: list[Elemento]
@@ -122,6 +124,9 @@ def rileva(t: Topologia | Mesh) -> Misure:
                 elementi[i] = e
             else:
                 elementi[i].bocche += e.bocche
+    for e in elementi:
+        if e.tipo == "cupola":
+            _rifinisci_cupola(t, e, [x for x in elementi if x is not e and x.tipo != "cupola"])
     livelli, minuti = _livelli(t, anelli, piane, elementi)
     return Misure(t, elementi, livelli, _curve(t, piane, elementi), minuti)
 
@@ -278,15 +283,13 @@ def _elemento(t, regione, giro, piane, chiuse, vicini) -> Elemento:
         curvo = any(int(r) not in piane for r in np.unique(t.piano[dentro])
                     if abs(_normale(t, np.nonzero(t.piano == r)[0]) @ n) > 0.05)
         e.tipo = "cupola" if curvo and not fondi else "rilievo"
-        if e.tipo == "cupola":
-            e.profilo = _profilo_cupola(t, dentro, e.profondita)
-            l, w = np.ptp(t.V[np.unique(t.F[dentro])] @ B.T, axis=0)
-            if forma["t"] == "cerchio":
-                forma["d"] = float(max(l, w))
-            else:
-                forma["l"], forma["w"], forma["ang"] = float(l), float(w), 0.0
     if forma["t"] == "cerchio" and not obliquo and e.tipo != "cupola":
         e.gradini = _gradini(t, dentro, n, z0, centro, piane, e.profondita)
+    if e.tipo != "cupola" and not e.gradini:
+        storte = np.array([int(t.piano[f]) not in piane for f in dentro]) \
+            & (np.abs(t.N[dentro] @ asse) > 0.05)
+        area = float(t.A[dentro][storte].sum())
+        e.libera = area if area > 0.02 * float(t.A[dentro].sum()) else 0.0
     return e
 
 
@@ -379,7 +382,7 @@ def _fondi(t, facce, n, z0, piane) -> list[float]:
             f = facce[t.piano[facce] == r]
             if _normale(t, f) @ n > PARALLELO:
                 out.append(abs(float((t.V[t.F[f]] @ n).mean()) - z0))
-    out.sort()
+    out = sorted(v for v in out if v > STESSO)
     return [v for i, v in enumerate(out) if i == 0 or v - out[i - 1] > STESSO]
 
 
@@ -412,6 +415,12 @@ def _gradini(t, facce, n, z0, centro, piane, profondita):
         a, b = h < h.min() + STESSO, h > h.max() - STESSO
         if np.ptp(r[a]) > SCARTO_CILINDRO or np.ptp(r[b]) > SCARTO_CILINDRO:
             return []
+        # Un tronco è un cono o un cilindro: il raggio cambia in proporzione. Un
+        # bordo arrotondato no, e chiamarlo svasatura sarebbe falso.
+        if np.ptp(h) > STESSO:
+            attesi = r[a].mean() + (r[b].mean() - r[a].mean()) * (h - h.min()) / np.ptp(h)
+            if np.abs(r - attesi).max() > SCARTO_CILINDRO:
+                return []
         out.append((float(h.min()), 2 * float(r[a].mean()), 2 * float(r[b].mean()),
                     float(np.ptp(h))))
     out.sort()
@@ -419,15 +428,54 @@ def _gradini(t, facce, n, z0, centro, piane, profondita):
     return tronchi if len(tronchi) > 1 or any(abs(a - b) > STESSO for a, b, _ in tronchi) else []
 
 
-def _profilo_cupola(t, facce, altezza) -> str:
+def _rifinisci_cupola(t, e, altri) -> None:
+    """Forma e profilo della cupola, senza le pareti dei fori che la attraversano."""
+    for x in altri:
+        e.facce = np.setdiff1d(e.facce, x.facce)
+    n, B = e.n, _base(e.n)
+    z0 = float((e.bocche[0].anello @ n).mean())
+    e.profilo, e.punti = _profilo_cupola(t, e.facce, n, z0, B, e.profondita)
+    l, w = np.ptp(t.V[np.unique(t.F[e.facce])] @ B.T, axis=0)
+    if e.forma["t"] == "cerchio":
+        e.forma["d"] = float(max(l, w))
+    else:
+        e.forma.update(l=float(l), w=float(w), ang=0.0)
+
+
+def _profilo_cupola(t, facce, n, z0, B, altezza):
+    """Sferica se lo è; altrimenti per punti: le due larghezze a varie altezze.
+
+    Una formula che «quasi» torna sarebbe un numero inventato. Le larghezze sono
+    tagli della mesh, e descrivono la cupola solo se ogni taglio è un'ellisse
+    sullo stesso centro: se non lo è, il profilo resta libero e si dichiara.
+    """
     P = t.V[np.unique(t.F[facce])]
     s = fit_sphere(P)
-    if s and np.abs(np.linalg.norm(P - s[0], axis=1) - s[1]).max() <= SCARTO_CUPOLA * altezza:
-        return f"sferica SR{s[1]:.2f}".replace(".", ",")
-    p = fit_paraboloid(P)
-    if p and p[3] <= SCARTO_CUPOLA * altezza:
-        return "paraboloide ellittico"
-    return ""
+    if s and np.abs(np.linalg.norm(P - s[0], axis=1) - s[1]).max() <= max(SCARTO_CILINDRO, 0.005 * s[1]):
+        return f"sferica SR{s[1]:.2f}".replace(".", ","), []
+    passo = next(p for p in (0.1, 0.2, 0.5, 1, 2, 5, 10, 20, 50, 1e9) if altezza / p <= 8)
+    T, h = t.V[t.F[facce]], t.V[t.F[facce]] @ n - z0
+    punti, centri = [], []
+    for k in range(int(altezza / passo) + 1):
+        quota = max(k * passo, 0.01)              # alla base si taglia appena sopra
+        if altezza - quota < 0.15 * passo:
+            break
+        Q = []
+        for i, j in ((0, 1), (1, 2), (2, 0)):
+            taglia = (h[:, i] < quota) != (h[:, j] < quota)
+            a, b = h[taglia, i], h[taglia, j]
+            f = ((quota - a) / (b - a))[:, None]
+            Q.append(T[taglia, i] + (T[taglia, j] - T[taglia, i]) * f)
+        Q = np.vstack(Q) @ B.T
+        e = fit_ellisse(Q) if len(Q) >= 12 else None
+        if e is None or e["scarto"] > SCARTO_TAGLIO * max(1.0, float(np.ptp(Q, axis=0).max()) / 40):
+            return "", []
+        centri.append(e["c"])
+        l, w = np.ptp(Q, axis=0)
+        punti.append((k * passo, float(l), float(w)))
+    if np.ptp(np.array(centri), axis=0).max() > 2 * SCARTO_TAGLIO:
+        return "", []
+    return "profilo per punti", punti + [(altezza, 0.0, 0.0)]
 
 
 # --------------------------------------------------------------------- forme
@@ -531,6 +579,8 @@ def _livelli(t, anelli, piane, elementi) -> tuple[list[Livello], int]:
                 d = np.abs(b - a)
                 lungo = d.max()
                 for k in range(3):
+                    if d[k] <= STESSO and di_elemento.profondita(r, k, a):
+                        continue
                     if d[k] <= max(STESSO, 1e-4 * lungo):
                         raccolti.append((k, float((a[k] + b[k]) / 2), a, b))
                     elif (np.delete(d, k).max() > STESSO):
@@ -617,6 +667,16 @@ def _impronte(t, elementi):
         return any(e.forma["t"] == "sagoma" and e.tipo != "cupola" and len(P) == len(b.anello)
                    and np.allclose(P, b.anello) for e in elementi for b in e.bocche)
 
+    def profondita(regione, k, p) -> bool:
+        """La coordinata è la bocca o il fondo di un elemento: è già una profondità."""
+        for e, b, _, _, z0, regioni in dati:
+            if regione in regioni and abs(b.n[k]) > PARALLELO:
+                h = abs(float(p @ b.n) - z0)
+                if any(abs(h - q) < STESSO for q in [0.0, e.profondita, *e.fondi]):
+                    return True
+        return False
+
+    dentro.profondita = profondita
     dentro.regioni = [d[-1] for d in dati]
     dentro.sagoma = sagoma
     return dentro

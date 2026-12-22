@@ -138,3 +138,50 @@ def test_il_contorno_di_una_cupola_piatta_e_continuo():
     from core.drafting.vista import punti_primitiva
     lungo = sum(np.linalg.norm(np.diff(punti_primitiva(q), axis=0), axis=1).sum() for q in v["visibili"])
     assert lungo == pytest.approx(80.27, abs=0.05) and v["bbox"][3] == pytest.approx(2.0, abs=1e-3)
+
+
+def test_i_lati_lunghi_non_si_fondono_col_raccordo_ellittico():
+    """Tre corde e un lato di 30 mm sono un raccordo e un lato, non una curva sola."""
+    arco = [(40 - 2 + 2 * math.cos(t), 30 - 3 + 3 * math.sin(t)) for t in np.linspace(0, math.pi / 2, 9)]
+    t = topo(S.estruso([(0, 0), (40, 0)] + arco + [(0, 30)], 0, 5))
+    v = proietta(t, *DIREZIONI["alto"])
+    assert len([p for p in v["visibili"] if p["t"] == "l"]) == 4
+    curve = [p for p in v["visibili"] if p["t"] == "p"]
+    assert len(curve) == 1
+    assert np.ptp(np.array(curve[0]["pts"]), axis=0) == pytest.approx([2, 3], abs=1e-3)
+
+
+def test_da_una_sezione_si_vede_la_tasca_della_parete_interna_e_da_fuori_no():
+    from core.drafting.vista import Ripresa
+    from core.mesh.misure import rileva
+    from tests.solidi import cubo, topo_da
+    t = topo_da(cubo(0, 0, 0, 40, 30, 20) - cubo(3, 3, 3, 37, 27, 21) - cubo(10, 26, 8, 20, 29, 14))
+    e = next(e for e in rileva(t).elementi if e.profondita < 3)
+    assert not Ripresa(t, *DIREZIONI["fronte"]).vede(e.bocche[0])
+    assert Ripresa(t, *DIREZIONI["fronte"], -15.0).vede(e.bocche[0])
+    assert not Ripresa(t, *DIREZIONI["retro"], 15.0).vede(e.bocche[0])
+
+
+def test_un_raccordo_spezzato_in_archi_diversi_resta_un_raccordo():
+    """Mezzi passi agli estremi: due archi e una corda sono pur sempre un quarto di ellisse."""
+    from core.mesh.curve2d import primitive
+    a, b = 1.45, 1.8
+    th = np.radians([0, 4, 12, 22.5, 33, 45, 57, 67.5, 78, 86, 90])
+    arco = np.c_[40 - a + a * np.cos(th), 30 - b + b * np.sin(th)]
+    P = np.vstack([[0, 0], [40, 0], arco, [0, 30]])
+    curve = [p for p in primitive(P, True) if p["t"] != "l"]
+    assert len(curve) == 1 and curve[0]["t"] == "p"
+    assert curve[0]["raccordo"] == pytest.approx((a, b), abs=1e-6)
+
+
+def test_un_arco_di_ellisse_tronco_porta_i_suoi_semiassi():
+    """Un bordo arrotondato tagliato prima di diventare verticale, con passi irregolari."""
+    from core.mesh.curve2d import primitive
+    rng = np.random.default_rng(1)
+    th = np.radians(np.sort(np.r_[8, rng.uniform(8, 80, 60), 80]))
+    a, b = 2.0, 1.6
+    arco = np.round(np.c_[40 - a + a * np.cos(th), 30 - b + b * np.sin(th)], 3)
+    P = np.vstack([[0, 0], [arco[0, 0], 0], arco, [0, arco[-1, 1]]])
+    curve = [p for p in primitive(P, True) if p["t"] != "l"]
+    assert len(curve) == 1
+    assert curve[0]["arco_ellisse"] == pytest.approx((a, b), abs=0.02)
