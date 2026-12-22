@@ -351,14 +351,16 @@ def list_artifacts(run_id: str) -> list[dict[str, Any]]:
 
 
 @router.get("/runs/{run_id}/artifacts/{artifact_path:path}")
-def get_artifact(run_id: str, artifact_path: str) -> FileResponse:
+def get_artifact(run_id: str, artifact_path: str, nome: str = "") -> FileResponse:
+    """`nome` è come chiamare il file scaricato: tre «drawing.pdf» non si distinguono."""
     run = _run(run_id)
     base = run.dir.resolve()
     target = (base / artifact_path).resolve()
     # Il percorso arriva dal client: fuori dalla cartella del run non si esce.
     if not target.is_relative_to(base) or not target.is_file():
         raise HTTPException(404, f"artefatto inesistente: {artifact_path}")
-    return FileResponse(target, filename=target.name)
+    pulito = "".join(c if c.isalnum() or c in " .-_()" else "_" for c in nome).strip(" ")
+    return FileResponse(target, filename=f"{pulito}{target.suffix}" if pulito else target.name)
 
 
 def _run(run_id: str) -> store.Run:

@@ -52,9 +52,17 @@ export const api = {
   runJobs: (runId) => req(`/runs/${runId}/jobs`),
   artifacts: (runId) => req(`/runs/${runId}/artifacts`),
 
-  artifactUrl: (runId, path) => `/api/runs/${runId}/artifacts/${path}`,
-  artifactText: (runId, path) =>
-    fetch(`/api/runs/${runId}/artifacts/${path}`).then((r) => {
+  cartiglio: (id) => req(`/runs/${id}/cartiglio`),
+  salvaCartiglio: (id, voci) => req(`/runs/${id}/cartiglio`, { ...json(voci), method: 'PUT' }),
+
+  artifactUrl: (runId, path, { nome, v } = {}) => {
+    const q = new URLSearchParams()
+    if (nome) q.set('nome', nome)
+    if (v) q.set('v', v)
+    return `/api/runs/${runId}/artifacts/${path}${q.size ? `?${q}` : ''}`
+  },
+  artifactText: (runId, path, v = '') =>
+    fetch(`/api/runs/${runId}/artifacts/${path}?v=${v}`).then((r) => {
       if (!r.ok) throw new Error(`artefatto non disponibile: ${path}`)
       return r.text()
     }),
@@ -75,4 +83,19 @@ export function streamJob(jobId, onLine, onDone) {
   })
   source.onerror = () => source.close()
   return () => source.close()
+}
+
+// Un job dall'inizio alla fine: risolve con l'esito, o rifiuta con il suo errore.
+// Se lo stream cade si torna a chiedere: il lavoro sul server va avanti comunque.
+export async function eseguiJob(runId, kind, onLine = () => {}) {
+  const { id } = await api.startJob(runId, kind)
+  const chiudi = streamJob(id, onLine, () => {})
+  try {
+    for (;;) {
+      const job = await api.getJob(id)
+      if (job.state === 'succeeded') return job
+      if (job.state === 'failed') throw new Error(job.error || 'errore senza spiegazione')
+      await new Promise((ok) => setTimeout(ok, 400))
+    }
+  } finally { chiudi() }
 }

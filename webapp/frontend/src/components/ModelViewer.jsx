@@ -7,7 +7,7 @@ import { api } from '../api.js'
 // Anteprima del solido costruito, con sopra la mesh di partenza colorata per
 // scostamento. I due oggetti restano distinti: il modello è ciò che abbiamo
 // costruito, la nuvola è ciò che la mesh dice davvero.
-export default function ModelViewer({ runId, modelPath, hasModel, hasDeviation }) {
+export default function ModelViewer({ runId, modelPath, hasModel, hasDeviation, semplice }) {
   const mount = useRef(null)
   const [error, setError] = useState(null)
   const [stats, setStats] = useState(null)
@@ -69,7 +69,7 @@ export default function ModelViewer({ runId, modelPath, hasModel, hasDeviation }
         animate()
       },
       undefined,
-      () => setError('anteprima non disponibile: model.stl non è stato prodotto'),
+      () => setError('Il modello 3D non si può mostrare: il disegno resta valido.'),
     )
 
     if (hasDeviation) {
@@ -111,6 +111,15 @@ export default function ModelViewer({ runId, modelPath, hasModel, hasDeviation }
         <h2>Il modello ricostruito</h2>
         <p className="hint">Compare dopo «Avvia».</p>
       </div>
+    )
+  }
+
+  if (semplice) {
+    return (
+      <>
+        <div className="viewer" ref={mount} />
+        {error && <p className="error">{error}</p>}
+      </>
     )
   }
 

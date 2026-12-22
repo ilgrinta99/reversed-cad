@@ -119,3 +119,16 @@ def test_una_sezione_sola_non_occupa_un_foglio_se_sta_nel_primo():
     s = cubo(0, 0, 0, 60, 120, 12) - cubo(10, 10, 3, 50, 110, 13)
     t = tavola(s)
     assert [v.foglio for v in t.viste if v.vista.piano is not None] == [0]
+
+
+def test_due_file_lunghe_non_si_toccano_nell_angolo():
+    """Un ingranaggio ha più spigoli di quanti ne stiano di fianco alla vista."""
+    import math
+    import manifold3d as md
+    from tests.solidi import cilindro
+    P = [((14 if k % 4 < 2 else 11) * math.cos(k * math.pi / 32),
+          (14 if k % 4 < 2 else 11) * math.sin(k * math.pi / 32)) for k in range(64)]
+    t = topo_da(md.Manifold.extrude(md.CrossSection([P]), 6) - cilindro(0, 0, -1, 7, 3))
+    t = t.trasformata(np.eye(3), -t.basso)
+    tavola = componi([(Pezzo(t, 1, 1, 0.0, ""), progetta(rileva(t)))], {})
+    assert [collisioni(f) for f in tavola.fogli] == [[]] * len(tavola.fogli)

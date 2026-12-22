@@ -1,22 +1,19 @@
 import { useRef, useState } from 'react'
 import { api, streamJob } from '../api.js'
 
-// Un pulsante solo, e i quattro passaggi che fa.
+// Un pulsante solo, e i tre passaggi che fa.
 //
-// Prima erano quattro pannelli numerati con quattro pulsanti «Esegui», in un
-// ordine che bisognava conoscere: misura, costruisci, confronta, disegna. È
-// l'ordine giusto e non cambia mai — quindi non è una scelta da chiedere, è una
+// Misura, costruisci, confronta: è l'ordine giusto e non cambia mai — quindi non è una scelta da chiedere, è una
 // sequenza da eseguire. I singoli passaggi restano raggiungibili in modalità
 // tecnica, per rifarne uno solo dopo aver cambiato una quota.
 //
 // Se un passaggio fallisce la catena si ferma lì e lo dice: proseguire
-// costruirebbe una tavola su un modello che non c'è.
+// confronterebbe un modello che non c'è.
 
 export const PASSAGGI = [
   { kind: 'analyze', label: 'Misuro il file' },
   { kind: 'build', label: 'Ricostruisco il solido' },
   { kind: 'compare', label: 'Confronto con l’originale' },
-  { kind: 'draw', label: 'Disegno la tavola' },
 ]
 
 export default function Pipeline({ runId, onFinito, disabled, disabledReason }) {
@@ -67,11 +64,11 @@ export default function Pipeline({ runId, onFinito, disabled, disabledReason }) 
 
   return (
     <div className="panel">
-      <h2>Ricostruisci il modello</h2>
+      <h2>Ricostruzione parametrica</h2>
       <p className="hint">
-        Misuro il file, ricostruisco un solido con le misure trovate, lo confronto
-        con l’originale e disegno la tavola quotata. Nessun numero entra nel
-        modello se non è misurato dal file o approvato da te.
+        Un solido con le quote modificabili, fatto di prismi, fori e cupole. È
+        un’approssimazione: il disegno qui sopra non la usa. Nessun numero entra
+        nel modello se non è misurato dal file o approvato da te.
       </p>
 
       <div className="row">

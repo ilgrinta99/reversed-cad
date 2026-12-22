@@ -224,3 +224,19 @@ def test_un_foro_appena_storto_ha_una_profondita_sola():
     fori = [e for e in rileva(topo_da(s)).elementi if e.passante]
     assert len(fori) == 1
     assert fori[0].sbocco is None and fori[0].profondita == pytest.approx(2)
+
+
+def test_un_triangolo_mancante_non_e_un_foro():
+    """Dove manca la superficie non c'è una parete da misurare: si va avanti."""
+    from core.mesh.topologia import Topologia
+    pieno = topo_da(cubo(0, 0, 0, 30, 20, 10) - cilindro(10, 10, -1, 11, 3))
+    sopra = [k for k in range(len(pieno.F)) if pieno.N[k, 2] > 0.99]
+    P = pieno.V[pieno.F[sopra[0]]]
+    V = np.vstack([pieno.V, P.mean(0) + (P - P.mean(0)) * 0.3])
+    a, b, c = pieno.F[sopra[0]]
+    d, e, f = range(len(pieno.V), len(V))
+    F = np.vstack([np.delete(pieno.F, sopra[0], 0),
+                   [[a, b, d], [b, e, d], [b, c, e], [c, f, e], [c, a, f], [a, d, f]]])
+    m = rileva(Topologia.da_triangoli(V, F))
+    assert not m.topo.chiusa
+    assert [e.forma["t"] for e in m.elementi] == ["cerchio"]

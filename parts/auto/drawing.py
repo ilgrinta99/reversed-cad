@@ -57,7 +57,14 @@ def disegna(mesh_path: Path, run_dir: Path, voci: dict[str, str],
     """Scrive i file della tavola. Restituisce i percorsi e l'esito del controllo."""
     # La chiave porta data e peso del file: cambiare il cartiglio non rimisura nulla.
     st = mesh_path.stat()
-    coppie = _misurate(mesh_path, st.st_mtime_ns, st.st_size, log=_Muto(log))
+    try:
+        coppie = _misurate(mesh_path, st.st_mtime_ns, st.st_size, log=_Muto(log))
+    except MeshNonLeggibile:
+        raise
+    except Exception as exc:
+        # Chi legge è davanti al portale: la frase è per lui, il resto per chi ripara.
+        raise RuntimeError("Questo modello ha una forma che non riesco a misurare. "
+                           f"Dettaglio tecnico: {type(exc).__name__}, {exc}") from exc
     dati = {**voci, "file": mesh_path.name, "data": date.today().isoformat()}
 
     log("Impagino i fogli…")
@@ -113,7 +120,7 @@ def _misurate(mesh_path: Path, _data: int, _peso: int, log: _Muto):
     except MeshNonLeggibile as exc:
         raise MeshNonLeggibile(str(exc).replace(str(mesh_path), mesh_path.name)) from None
     if not trovati:
-        raise ValueError("Il file non contiene nessuna superficie da disegnare.")
+        raise MeshNonLeggibile("Il file non contiene nessuna superficie da disegnare.")
     dice("1 pezzo trovato." if len(trovati) == 1 else f"{len(trovati)} pezzi diversi trovati.")
     coppie = []
     for i, p in enumerate(trovati, 1):

@@ -1,6 +1,7 @@
 """Che cosa è un pezzo: corpi che si toccano sono uno, corpi staccati sono due."""
 
 import numpy as np
+import pytest
 
 from core.mesh.pezzi import pezzi
 from tests import solidi as S
@@ -69,3 +70,16 @@ def test_una_mesh_orientata_al_contrario_si_rivolta():
     p = pezzi(S.mesh([t[::-1] for t in scatola(0, 0, 20, 20)]))[0]
     sopra = p.topo.N[p.topo.baricentri[:, 2] > 9.99]
     assert (sopra[:, 2] > 0.99).all()
+
+
+def test_un_pezzo_bucato_non_guasta_gli_altri():
+    """Due corpi compenetrati si fondono anche se nel file c'è un altro pezzo aperto."""
+    from core.mesh.mesh import costruisci
+    from tests.solidi import cubo, topo_da
+    a, b, c = (topo_da(s) for s in (cubo(0, 0, 0, 20, 20, 20), cubo(10, 5, 5, 30, 15, 15),
+                                    cubo(60, 0, 0, 65, 5, 5)))
+    V = np.vstack([a.V, b.V, c.V])
+    F = np.vstack([a.F, b.F + len(a.V), c.F[1:] + len(a.V) + len(b.V)])
+    grande, aperto = pezzi(costruisci(V, F))
+    assert grande.topo.chiusa and not aperto.topo.chiusa
+    assert grande.topo.volume == pytest.approx(8000 + 1000)

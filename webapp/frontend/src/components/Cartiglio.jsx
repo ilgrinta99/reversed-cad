@@ -1,0 +1,37 @@
+import { useEffect, useState } from 'react'
+
+// Quello che il modello 3D non può dire e l'officina chiede. Tutto facoltativo:
+// quel che resta vuoto sul foglio è «non indicato», mai un valore presunto.
+const CAMPI = [
+  ['titolo', 'Titolo', ''],
+  ['materiale', 'Materiale', 'es. PLA'],
+  ['tolleranza', 'Tolleranze generali', 'es. ISO 2768-m'],
+  ['autore', 'Disegnato da', ''],
+]
+
+export default function Cartiglio({ voci, lavora, onSalva }) {
+  const [bozza, setBozza] = useState(voci)
+  useEffect(() => setBozza(voci), [voci])
+  const cambiato = CAMPI.some(([k]) => (bozza[k] ?? '') !== (voci[k] ?? ''))
+
+  return (
+    <form className="cartiglio" onSubmit={(e) => { e.preventDefault(); onSalva(bozza) }}>
+      <h2>Dati sul foglio</h2>
+      {!(voci.materiale && voci.tolleranza) && (
+        <p className="hint">
+          Materiale e tolleranze non sono nel modello 3D: se il disegno va in officina, scrivili qui.
+        </p>
+      )}
+      {CAMPI.map(([k, nome, esempio]) => (
+        <label key={k}>
+          {nome}
+          <input value={bozza[k] ?? ''} placeholder={esempio} maxLength={60}
+                 onChange={(e) => setBozza({ ...bozza, [k]: e.target.value })} />
+        </label>
+      ))}
+      <button type="submit" disabled={!cambiato || lavora}>
+        {lavora ? 'Aggiorno…' : 'Aggiorna il disegno'}
+      </button>
+    </form>
+  )
+}

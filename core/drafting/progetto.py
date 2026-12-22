@@ -17,6 +17,7 @@ from decimal import ROUND_HALF_UP, Decimal
 import numpy as np
 
 from core.drafting.vista import DIREZIONI, Ripresa, punti_primitiva, riferimento
+from core.mesh.forme import Forma, riconosci
 from core.mesh.misure import RIUNITI, STESSO, Elemento, Misure
 
 NOMI = {
@@ -97,6 +98,7 @@ class Progetto:
     viste: list[VistaQuotata]
     iso: dict
     scoperti: list[str]
+    forme: list[Forma] = field(default_factory=list)      # sfere, coni, tori: S1, S2…
 
 
 def numero(v: float) -> str:
@@ -170,18 +172,41 @@ def progetta(m: Misure) -> Progetto:
         scelte.append(migliore)
         elementi, livelli = mancano()
 
+    for centro in _camere_curve(m):
+        if not any(c.piano is not None and _taglia(c, centro) for c in scelte):
+            if (s := _sezione(m, "fronte", set(), centro)) is not None:
+                scelte.append(s)
+
     viste = _assegna(m, scelte)
     scoperti = [f"{_nome_elemento(m.elementi[i])} in {_posizione(m.elementi[i].centro)}: "
                 "nessuna vista ne mostra la bocca" for i in sorted(elementi)]
     scoperti += [f"spigolo a {'XYZ'[m.livelli[i].asse]} {numero(m.livelli[i].valore)}: "
                  "nessuna vista lo mostra" for i in sorted(livelli)]
-    scoperti += _curve_non_spiegate(m, viste)
+    forme, libere = _curve_non_spiegate(m, viste)
+    scoperti += libere + _sigla_forme(m, forme, viste)
     scoperti += [f"{_nome_elemento(e)} in {_posizione(e.centro)}: {numero(e.libera)} mm² di "
                  "superficie curva senza quota" for e in m.elementi if e.libera]
     scoperti += [f"cupola in {_posizione(e.centro)}: superficie curva libera, quotata solo "
                  "nell'ingombro" for e in m.elementi if e.tipo == "cupola" and not e.profilo]
     iso = Ripresa(m.topo, *DIREZIONI["iso"]).disegno(nascosti=False)
-    return Progetto(m, viste, iso, scoperti)
+    return Progetto(m, viste, iso, scoperti, forme)
+
+
+def _camere_curve(m) -> list[np.ndarray]:
+    """I centri delle camere chiuse con pareti curve: da fuori non si vedono mai."""
+    t, out = m.topo, []
+    curve = np.concatenate([c.facce for c in m.curve]) if m.curve else np.zeros(0, int)
+    for k in np.unique(t.corpo[curve]) if len(curve) else ():
+        T = t.V[t.F[t.corpo == k]]
+        T = T - T[0, 0]
+        if t.chiusa and np.einsum("ij,ij->", T[:, 0], np.cross(T[:, 1], T[:, 2])) < 0:
+            P = t.V[t.F[t.corpo == k]].reshape(-1, 3)
+            out.append((P.min(0) + P.max(0)) / 2)
+    return out
+
+
+def _taglia(c, centro) -> bool:
+    return abs(float(centro @ np.cross(c.u, c.w)) - c.piano) < 0.5
 
 
 def _estremo(m, l) -> bool:
@@ -464,6 +489,8 @@ def _testo_curva(p) -> str | None:
     if r is None:
         return None
     a, b = r
+    if min(a, b) < LINEA_MINIMA:
+        return None                              # quasi una retta: non è un arco da quotare
     if abs(a - b) < 0.02:
         return "R" + numero((a + b) / 2)
     return ("racc. " if "raccordo" in p else "arco ell. ") + f"{numero(a)}×{numero(b)}"
@@ -510,14 +537,15 @@ def _su_segmenti(P, S, tol) -> bool:
     return bool((d < tol).mean() > 0.9)
 
 
-def _curve_non_spiegate(m, viste) -> list[str]:
-    """Le superfici curve che nessuna quota racconta.
+def _curve_non_spiegate(m, viste) -> tuple[list[Forma], list[str]]:
+    """Le superfici curve che le linee quotate non raccontano: forme note, e il resto.
 
     Una faccia è spiegata se in una vista cade tutta su una curva quotata — l'arco
     di un raccordo in profilo spiega tutto il raccordo — oppure se di taglio sta
     entro 0,05 mm da una linea dritta: lì vale la quota della linea.
     """
-    out = []
+    out: list[str] = []
+    forme: list[Forma] = []
     t = m.topo
     profili = []
     for v in viste:
@@ -548,12 +576,117 @@ def _curve_non_spiegate(m, viste) -> list[str]:
                 for r in R:
                     spiegata |= di_taglio & (_distanze(Q, r[None]) < RIUNITI)[dove].all(1)
             resta[k[spiegata]] = False
-        area = float(t.A[c.facce[resta]].sum())
-        if area > 0.02 * c.area:
-            p = (t.V[F[resta]].mean(1) * t.A[c.facce[resta], None]).sum(0) / area
+        if t.A[c.facce[resta]].sum() <= 0.02 * c.area:
+            continue
+        intera = riconosci(t, c.facce)
+        if intera is not None:
+            forme.append(intera)
+            continue
+        for facce in _isole(t, c.facce[resta]):
+            area = float(t.A[facce].sum())
+            if area <= 0.002 * c.area:
+                continue
+            f = riconosci(t, facce)
+            if f is not None:
+                f.parte = True
+                forme.append(f)
+                continue
+            p = (t.V[t.F[facce]].mean(1) * t.A[facce, None]).sum(0) / area
             out.append(f"superficie curva attorno a {_posizione(p)}, {numero(area)} mm² "
                        "circa: nessun raggio la descrive")
+    return _raccolte(forme), out
+
+
+def _isole(t, facce) -> list[np.ndarray]:
+    """Le parti staccate di un insieme di facce."""
+    dentro = np.zeros(len(t.F), bool)
+    dentro[facce] = True
+    ff = t.facce_spigolo[(t.facce_spigolo >= 0).all(1)]
+    ff = ff[dentro[ff].all(1)]
+    padre = np.arange(len(t.F))
+    while True:                                  # etichetta minima, finché non cambia più
+        prima = padre.copy()
+        np.minimum.at(padre, ff[:, 0], padre[ff[:, 1]])
+        np.minimum.at(padre, ff[:, 1], padre[ff[:, 0]])
+        if (padre == prima).all():
+            break
+    return [facce[padre[facce] == k] for k in np.unique(padre[facce])]
+
+
+def _raccolte(forme) -> list[Forma]:
+    """Gli angoli arrotondati uguali sono una voce sola: dove stiano lo dicono i
+    raccordi che uniscono. Una forma che sta da sé tiene la sua posizione."""
+    out: list[Forma] = []
+    for f in forme:
+        g = next((g for g in out if f.parte and g.parte and f.t == g.t == "sfera"
+                  and misura_forma(f) == misura_forma(g)), None)
+        if g is None:
+            out.append(f)
+        else:
+            g.quante += 1
     return out
+
+
+def _sigla_forme(m, forme, viste) -> list[str]:
+    """La sigla S1, S2… con la freccia su una linea che è davvero di quella forma."""
+    t, mancanti = m.topo, []
+    for i, f in enumerate(forme, 1):
+        # Un cono si legge di profilo; il resto dove capita prima.
+        ordine = sorted(viste, key=lambda v: f.t in ("cono", "rivoluzione")
+                        and f.asse not in v.assi)
+        for v in ordine:
+            M = riferimento(v.u, v.w)[:2]
+            T = t.V[t.F[f.facce]] @ M.T
+            S = np.vstack([np.hstack([T[:, a], T[:, (a + 1) % 3]]) for a in range(3)])
+            if v.piano is not None:
+                S = np.vstack([S, _taglio_facce(t, f.facce, v)])
+            c = f.centro @ M.T
+            meglio = None
+            linee = [punti_primitiva(p) for p in v.disegno["visibili"]]
+            linee += [np.vstack([q, q[:1]]) for corpo in v.disegno.get("sezione_corpi", ())
+                      for q in map(np.array, corpo)]
+            for P in linee:
+                P = np.vstack([P, (P[:-1] + P[1:]) / 2])
+                P = P[_distanze(P, S) < 0.03]
+                if len(P):
+                    # In alto a destra di solito c'è posto: le quote stanno a sinistra e sotto.
+                    k = int((P @ np.array([1.0, 0.8])).argmax())
+                    if meglio is None or P[k] @ [1.0, 0.8] > meglio @ [1.0, 0.8]:
+                        meglio = P[k]
+            if meglio is None:
+                continue
+            d = meglio - c
+            n = np.linalg.norm(d)
+            v.curve.append(CurvaQuotata(f"S{i}", 1, meglio, d / n if n > 1e-9 else np.array([0.7, 0.7]), c))
+            break
+        else:
+            mancanti.append(f"{f.nome} {misura_forma(f)} in {_posizione(f.centro)}: nessuna vista la mostra")
+    return mancanti
+
+
+def _taglio_facce(t, facce, v) -> np.ndarray:
+    Q = t.V[t.F[facce]] @ riferimento(v.u, v.w).T
+    z = Q[:, :, 2] - v.piano
+    out = []
+    for T, d in zip(Q, z):
+        capi = [T[i, :2] + (T[j, :2] - T[i, :2]) * d[i] / (d[i] - d[j])
+                for i, j in ((0, 1), (1, 2), (2, 0)) if (d[i] < 0) != (d[j] < 0)]
+        if len(capi) == 2:
+            out.append([*capi[0], *capi[1]])
+    return np.array(out).reshape(-1, 4)
+
+
+def misura_forma(f: Forma) -> str:
+    if f.t == "sfera":
+        return f"SØ{numero(f.d1)}" if f.intera else f"SR{numero(f.d1 / 2)}"
+    if f.t == "ellissoide":
+        return "×".join(numero(v) for v in (f.d1, f.d2, f.h))
+    if f.t == "cono":
+        punta = f"–Ø{numero(f.d2)}" if f.d2 > 0.01 else ""
+        return f"Ø{numero(f.d1)}{punta}, h {numero(abs(f.h))}"
+    if f.t == "toro":
+        return f"Ø{numero(f.d1 + f.d2)}, tubo Ø{numero(f.d2)}"
+    return f"Ø{numero(f.d1)}, h {numero(f.h)}"
 
 
 def _distanze(Q, S) -> np.ndarray:

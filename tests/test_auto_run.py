@@ -147,6 +147,14 @@ def test_il_cartiglio_si_compila_e_finisce_sul_foglio(client, box_obj):
         assert voce in svg
 
 
+def test_il_pdf_si_scarica_con_il_nome_del_disegno(client, box_obj):
+    run = create(client, box_obj)
+    disegna(client, run)
+    r = client.get(f"/api/runs/{run['id']}/artifacts/drawing.pdf", params={"nome": "Staffa/../x"})
+    assert r.content.startswith(b"%PDF")
+    assert 'filename="Staffa_.._x.pdf"' in r.headers["content-disposition"]
+
+
 def test_i_fogli_vecchi_non_restano_dopo_un_ridisegno(client, box_obj):
     from webapp.backend.app.storage.runs import get_run
     run = create(client, box_obj)
@@ -176,6 +184,16 @@ def test_un_file_che_non_e_un_modello_lo_dice_in_chiaro(client, tmp_path):
     assert job["state"] == "failed"
     assert "vuoto.obj" in job["error"] and "nessun vertice" in job["error"]
     assert "/input/" not in job["error"]          # il percorso del server non interessa a nessuno
+
+
+def test_un_guasto_interno_non_arriva_in_inglese(client, box_obj, monkeypatch):
+    from parts.auto import drawing
+    monkeypatch.setattr(drawing, "rileva", lambda t: 1 / 0)
+    drawing._misurate.cache_clear()
+    run = create(client, box_obj)
+    job = wait_job(client, client.post(f"/api/runs/{run['id']}/jobs/draw").json()["id"])
+    assert job["state"] == "failed"
+    assert job["error"].startswith("Questo modello ha una forma che non riesco a misurare")
 
 
 @needs_freecad

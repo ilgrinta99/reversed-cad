@@ -113,6 +113,8 @@ def rileva(t: Topologia | Mesh) -> Misure:
     for r, giri in anelli.items():
         for g in giri[1:]:
             e = _elemento(t, r, g, piane, chiuse, vicini)
+            if e is None:
+                continue                     # un buco nella mesh, non nel pezzo
             # Un foro passante si affaccia due volte: è uno. Resta la bocca su cui è
             # dritto, e a parità la più grande: quella della svasatura.
             i = next((i for i, x in enumerate(elementi) if e.passante and x.passante
@@ -235,13 +237,15 @@ def _oltre_gli_anelli(t, anelli, vicini) -> np.ndarray:
     return out
 
 
-def _elemento(t, regione, giro, piane, chiuse, vicini) -> Elemento:
+def _elemento(t, regione, giro, piane, chiuse, vicini) -> Elemento | None:
     facce_piano = np.nonzero(t.piano == regione)[0]
     n = _normale(t, facce_piano)
     B = _base(n)
     P3 = t.V[giro]
     z0 = float((P3 @ n).mean())
     pareti = _oltre(t, giro, regione, vicini)
+    if not len(pareti) or t.A[pareti].sum() <= 0:
+        return None
     sotto = (t.V[t.F[pareti]] @ n - z0).mean(1)
     cavo = bool(np.average(sotto, weights=t.A[pareti]) < 0)
 

@@ -41,8 +41,7 @@ export default function Riepilogo({ summary, onApri }) {
           titolo="Fuori dal modello"
           voci={summary.mancante}
           tono="warn"
-          nota="Sul disegno queste hanno il contorno viola: ci sono nel file di
-                partenza, non nel solido."
+          nota="Ci sono nel file di partenza, non nel solido ricostruito."
         />
       </div>
 

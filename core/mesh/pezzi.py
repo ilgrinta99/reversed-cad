@@ -99,7 +99,10 @@ def _solido(t: Topologia, facce: np.ndarray) -> Topologia:
     e la somma dei volumi conterebbe due volte la parte comune: si fondono.
     """
     if not t.chiusa:
-        return t.sotto(facce)               # senza un dentro e un fuori non si fonde
+        solo = t.sotto(facce)
+        if not solo.chiusa:
+            return solo                     # senza un dentro e un fuori non si fonde
+        t, facce = solo, np.arange(len(solo.F))
     corpi = [t.F[facce[t.corpo[facce] == k]] for k in np.unique(t.corpo[facce])]
     pieni, vuoti = [], []
     for F in corpi:

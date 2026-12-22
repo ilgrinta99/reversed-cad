@@ -12,7 +12,7 @@ import math
 
 import numpy as np
 
-from core.drafting.progetto import Progetto, misura_elemento, numero
+from core.drafting.progetto import Progetto, misura_elemento, misura_forma, numero
 from core.drafting.quotatura import CORNICE, Tavola, VistaInTavola, collisioni, ingombro
 from core.drafting.vista import riferimento
 from core.mesh.misure import STESSO, Elemento
@@ -229,6 +229,13 @@ def _elementi(coppie) -> dict:
                 if d > LINEA:
                     motivi.append(f"pezzo {k}, {s.sigla} {misura_elemento(s.elemento)}: "
                                   f"rimisurato, si scosta di {numero(d)} mm")
+        for i, f in enumerate(g.forme, 1):
+            quanti += 1
+            d = f.scarto(p.topo)
+            peggio = max(peggio, d)
+            if d > LINEA:
+                motivi.append(f"pezzo {k}, S{i} {misura_forma(f)}: rimisurato, si scosta di "
+                              f"{numero(d)} mm")
     return _prova("Elementi", "fori, tasche e rilievi rimisurati", quanti, peggio, motivi)
 
 
@@ -281,6 +288,10 @@ def _testi(coppie, tavola) -> dict:
                 quanti += 1
                 if misura_elemento(e.elemento) not in tutti:
                     motivi.append(f"{e.sigla}: la misura non è in tabella")
+        for i, f in enumerate(g.forme, 1):
+            quanti += 1
+            if misura_forma(f) not in tutti:
+                motivi.append(f"S{i}: la misura non è in tabella")
     return _prova("Testi", "numeri scritti sul foglio", quanti, None, motivi)
 
 

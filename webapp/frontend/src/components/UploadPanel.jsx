@@ -1,73 +1,55 @@
 import { useState } from 'react'
 import { api } from '../api.js'
 
-// Si carica una mesh, e basta. Non c'è un pezzo da scegliere: quale pezzo sia,
-// e quali quote abbia, lo dice l'analisi della mesh — non un menu compilato prima
-// di guardarla.
-//
-// I formati accettati arrivano da /api/health: è il server a saperli leggere, e
-// un secondo elenco scritto qui divergerebbe alla prima aggiunta.
+// Si lascia cadere il file e parte da solo. I formati accettati arrivano da
+// /api/health: è il server a saperli leggere, un secondo elenco divergerebbe.
 const FORMATI_DI_RISERVA = ['.obj', '.stl', '.ply', '.wrl']
 
 export default function UploadPanel({ onCreated, formats }) {
-  const accettati = (formats?.length ? formats : FORMATI_DI_RISERVA).join(',')
-  const [mesh, setMesh] = useState(null)
-  const [references, setReferences] = useState([])
-  const [title, setTitle] = useState('')
-  const [error, setError] = useState(null)
+  const accettati = formats?.length ? formats : FORMATI_DI_RISERVA
+  const [sopra, setSopra] = useState(false)
   const [busy, setBusy] = useState(false)
+  const [error, setError] = useState(null)
 
-  async function submit(event) {
-    event.preventDefault()
+  async function carica(files) {
+    const scelti = [...files]
+    if (busy || !scelti.length) return
+    // Tinkercad esporta l'OBJ insieme al suo .mtl: se arrivano in due, va bene.
+    const mesh = scelti.find((f) => accettati.some((s) => f.name.toLowerCase().endsWith(s)))
+    if (!mesh) {
+      const zip = scelti.some((f) => f.name.toLowerCase().endsWith('.zip'))
+      setError(zip
+        ? 'Questo è un archivio .zip. Aprilo e trascina qui il file .obj che c’è dentro.'
+        : `Non so leggere «${scelti[0].name}». Da Tinkercad scegli Esporta, poi .OBJ o .STL.`)
+      return
+    }
     setError(null)
     setBusy(true)
     try {
-      onCreated(await api.createRun(mesh, references, title))
+      onCreated(await api.createRun(mesh, []))
     } catch (e) {
-      setError(e.message)
-    } finally {
+      setError(`Il file non è stato caricato: ${e.message}`)
       setBusy(false)
     }
   }
 
   return (
-    <form className="panel" onSubmit={submit}>
-      <h2>Carica il file da ricostruire</h2>
-      <p className="hint">
-        Tutte le misure escono da questo file e da nient'altro: ingombri, pareti,
-        smussi, fori e cupole li leggo qui. Gli allegati (il .mtl, una foto, un
-        PDF) restano materiale di consultazione e non autorizzano nessun numero —
-        anche una tavola esportata da TinkerCAD è generata dalla mesh stessa,
-        quindi non conferma niente.
-      </p>
-      <p className="hint">
-        <strong>Le misure si intendono in millimetri.</strong> Nessuno di questi
-        formati porta l'unità scritta dentro, e indovinarla non si può.
-      </p>
-
-      <div className="row">
-        <label>
-          Mesh ({accettati.replaceAll(',', ' ')}){' '}
-          <input type="file" accept={accettati} required
-                 onChange={(e) => setMesh(e.target.files[0])} />
-        </label>
-        <label>
-          Allegati (.mtl, immagini, PDF){' '}
-          <input type="file" multiple onChange={(e) => setReferences([...e.target.files])} />
-        </label>
-        <label>
-          Nome della prova{' '}
-          <input value={title} onChange={(e) => setTitle(e.target.value)}
-                 placeholder="facoltativo" />
-        </label>
-      </div>
-
-      <div className="row" style={{ marginTop: 14 }}>
-        <button className="primary" type="submit" disabled={busy || !mesh}>
-          {busy ? 'Caricamento…' : 'Carica il file'}
-        </button>
-      </div>
-      {error && <p className="error">{error}</p>}
-    </form>
+    <>
+      <label
+        className={`rilascio ${sopra ? 'sopra' : ''}`}
+        onDragOver={(e) => { e.preventDefault(); setSopra(true) }}
+        onDragLeave={() => setSopra(false)}
+        onDrop={(e) => { e.preventDefault(); setSopra(false); carica(e.dataTransfer.files) }}
+      >
+        <input type="file" multiple accept={[...accettati, '.mtl'].join(',')} disabled={busy}
+               onChange={(e) => { carica(e.target.files); e.target.value = '' }} />
+        <strong>{busy ? 'Carico il file…' : 'Trascina qui il modello 3D'}</strong>
+        <span className="bottone">Scegli un file</span>
+        <span className="hint">
+          {accettati.join(', ')} · misure in millimetri, come le esporta Tinkercad
+        </span>
+      </label>
+      {error && <p className="error" role="alert">{error}</p>}
+    </>
   )
 }

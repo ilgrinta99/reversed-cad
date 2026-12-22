@@ -16,7 +16,7 @@ from dataclasses import dataclass, field
 
 import numpy as np
 
-from core.drafting.progetto import (Progetto, VistaQuotata, misura_elemento, nome_elemento,
+from core.drafting.progetto import (Progetto, VistaQuotata, misura_elemento, misura_forma, nome_elemento,
                                     nota_elemento, numero, profondita_elemento)
 from core.drafting.sheet import Foglio, larghezza_testo
 from core.drafting.vista import punti_primitiva
@@ -266,6 +266,7 @@ class _Blocco(Foglio):
         """Le file di quote; restituisce fin dove arriva ogni lato occupato."""
         s, (x0, y0, x1, y1) = self.s, self.box
         lati: dict[str, float] = {}
+        larga = None                       # la fila sotto o sopra la vista: (verso, da, a)
         for quote, basso, alto, nomi in (
                 (self.v.quote_x + self.v.centri_x, y0, y1, ("giu", "su")),
                 (self.v.quote_y + self.v.centri_y, x0, x1, ("sx", "dx"))):
@@ -283,6 +284,11 @@ class _Blocco(Foglio):
             # La piega cresce con lo spostamento: linee più inclinate di 45° si confondono.
             stacco = 14.0 if self._trace_su(nomi) else 5.0
             piega = max(2.5, min(9.0, 0.7 * float(np.abs(fila - p).max())))
+            if nomi[0] == "giu":
+                larga = (segno, fila.min() - TESTO, fila.max() + TESTO)
+            elif larga and (fila.max() > y1 if larga[0] > 0 else fila.min() < y0):
+                # Tutte e due le file escono dallo stesso angolo: questa si fa più in là.
+                stacco = max(stacco, (x0 - larga[1] if segno < 0 else larga[2] - x1) + 2.0)
             r0 = orlo + segno * stacco
             r1 = r0 + segno * piega
             r2 = r1 + segno * 2.0
@@ -527,7 +533,7 @@ class _Note:
 def _tabelle(g: Progetto) -> list:
     out: list = []
     siglati = [e for v in g.viste for e in v.elementi]
-    if siglati:
+    if siglati or g.forme:
         siglati.sort(key=lambda e: (e.sigla[0] != "F", e.sigla[0], int(e.sigla[1:])))
         righe = []
         for e in siglati:
@@ -535,6 +541,13 @@ def _tabelle(g: Progetto) -> list:
             righe.append([e.sigla, nome_elemento(e.elemento), misura_elemento(e.elemento),
                           *(numero(v) for v in c), profondita_elemento(e.elemento),
                           nota_elemento(e.elemento)])
+        for i, f in enumerate(g.forme, 1):
+            molte = f.quante > 1
+            righe.append([f"S{i}", f.nome, misura_forma(f),
+                          *(("–",) * 3 if molte else (numero(v) for v in f.centro)), "",
+                          f"{f.quante} uguali, sugli angoli" if molte else
+                          "centro della base" if f.t in ("cono", "rivoluzione") else "centro"
+                          + (f", asse {'XYZ'[f.asse]}" if f.t == "toro" else "")])
         colonne = [("Sigla", "start"), ("Elemento", "start"), ("Misura", "start"), ("X", "end"),
                    ("Y", "end"), ("Z", "end"), ("Profondità", "start"), ("Note", "start")]
         if not any(r[-1] for r in righe):
@@ -548,6 +561,13 @@ def _tabelle(g: Progetto) -> list:
                 [["altezza"] + [numero(p[0]) for p in e.elemento.punti],
                  ["asse 1"] + [numero(p[1]) for p in e.elemento.punti],
                  ["asse 2"] + [numero(p[2]) for p in e.elemento.punti]]))
+    for i, f in enumerate(g.forme, 1):
+        if f.punti:
+            out.append(_Tabella(
+                f"PROFILO DEL SOLIDO S{i} (diametri alle varie altezze, asse {'XYZ'[f.asse]})",
+                [("", "start")] + [("", "end")] * len(f.punti),
+                [["altezza"] + [numero(p[0]) for p in f.punti],
+                 ["diametro"] + [numero(p[1]) for p in f.punti]]))
     return out
 
 
